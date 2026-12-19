@@ -143,7 +143,9 @@ first, because close-ups show the mat's fine texture. A square-on board alone le
 The detector refines each crossing by fitting the two lines through it at light smoothing; on
 synthetic boards rendered through a known camera it is off by 0.05–0.09 px (median) and keeps
 the numbering right even where the lines recede to 3 px apart. *Add view* stays disabled while
-the board sits within 8 px of where the last view had it, so one pose cannot count twice.
+the board is in the pose of a view already added, so one pose cannot count twice: a new pose
+changes the size of a grid cell somewhere in the image by 10 % (a tilt or a new distance), or
+moves the grid's centre by 15 % of the image width.
 
 From 8 handheld snapshots the solver found fx ≈ fy ≈ 190 px at QVGA, an 80° horizontal field of
 view, the principal point at about (149, 125) and mild barrel distortion (k1 ≈ −0.06), with
@@ -151,6 +153,14 @@ view, the principal point at about (149, 125) and mild barrel distortion (k1 ≈
 counted). The ± values the panel shows come from the fit's covariance and understate the real
 uncertainty: two disjoint halves of the views differ by about 1 px in focal length and 3 px in
 cx, so read the result as ±1–2 px. A handheld mat also bends a little.
+
+A second run in the viewer, 22 views with 5 held out, found fx 186.16, fy 185.81, cx 151.15,
+cy 125.02, k1 −0.0534, k2 0.0263: 0.40 px error, 0.69 px on the held-out views, an 81° × 66° field
+of view. That is the default, `cam_calibration::ESP32_CAM_QVGA`, also in
+`calibration-320x240.toml`; the CALIBRATION card shows it until a solve replaces it. The
+snapshot calibration stays as `ESP32_CAM_QVGA_SNAPSHOTS`; the two differ by 2.5 % in focal
+length. Both hold for this module at QVGA with mirror and flip off; with mirror on, the
+principal point becomes `cx' = 319 − cx`, and with flip on, `cy' = 239 − cy`.
 `cargo run --release -p cam-calibration --example detect -- OUT_DIR snapshots/*.png` runs the
 same on saved snapshots and draws the lattice and the errors.
 

@@ -14,7 +14,10 @@
 
 use std::thread::JoinHandle;
 
-use cam_calibration::{Calibration, Crossing, MIN_CROSSINGS, View, calibrate, detect, fit_pose};
+use cam_calibration::{
+    Calibration, Crossing, ESP32_CAM_QVGA, MIN_CROSSINGS, View, calibrate, detect, fit_homography,
+    fit_pose,
+};
 use eframe::egui::{self, Color32, ColorImage, Painter, Rect, RichText, Stroke, Vec2};
 use nalgebra::Point2;
 
@@ -26,6 +29,14 @@ const SPACING_MM: f64 = 10.0;
 /// Fewest views [`Calibrator::solve`] starts with.
 const MIN_VIEWS: usize = 4;
 
+/// Reprojection error, in pixels, above which a fit counts as poor, over the views used or
+/// the views held out. A good fit stays below about 0.5 px.
+const POOR_RMS_PX: f64 = 1.0;
+
+/// Distance of the principal point from the image centre, as a share of the image size,
+/// above which it is implausible for a camera module.
+const OFF_CENTRE: f64 = 0.15;
+
 /// With this many views or more, every fourth one is held out to check the result.
 const HOLD_OUT_FROM: usize = 8;
 
@@ -35,9 +46,13 @@ const HOLD_OUT_FROM: usize = 8;
 /// much stiller.
 const STEADY_PX: f64 = 3.0;
 
-/// Largest movement, in pixels, of most crossings since the last added view for the board to
-/// count as still in that pose.
-const SAME_POSE_PX: f64 = 8.0;
+/// Change of the local cell area, as a share, below which two views count as the same pose at
+/// a sample point; see [`Pose`].
+const SAME_POSE_AREA: f64 = 0.1;
+
+/// Movement of the grid's centre, as a share of the image width, below which two views count
+/// as the same pose.
+const SAME_POSE_SHIFT: f64 = 0.15;
 
 /// The image a calibration belongs to: size in pixels and the sensor's mirror and flip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,6 +91,10 @@ pub struct Calibrator {
     setup: Option<Setup>,
     /// The collected views.
     views: Vec<View>,
+    /// The pose of each collected view, to refuse a second view of one pose.
+    poses: Vec<Pose>,
+    /// Width and height of the last frame in pixels.
+    size: [f64; 2],
     /// The solve running in the background.
     solving: Option<JoinHandle<Result<Solved, String>>>,
     /// The last solve's result, or why it failed.
@@ -92,6 +111,7 @@ impl Calibrator {
         }
 
         let [width, height] = image.resolution();
+        self.size = [width, height].map(|n| f64::from(u32::try_from(n).unwrap_or(0)));
         let luma: Vec<u8> = image
             .pixels()
             .iter()
@@ -121,6 +141,10 @@ impl Calibrator {
 
     /// Shows the panel's controls for frames of `setup`.
     pub fn controls(&mut self, ui: &mut egui::Ui, setup: Option<Setup>) {
+        if self.result.is_none() {
+            show_default(ui);
+        }
+
         ui.checkbox(&mut self.active, "Detect grid (1 cm)");
         if !self.active {
             ui.label(RichText::new("Grayscale QVGA, board tilted 20–45°").color(theme::TEXT_MUTED));
@@ -137,6 +161,10 @@ impl Calibrator {
         match &self.result {
             Some(Ok(solved)) => {
                 show_result(ui, solved);
+                for warning in warnings(solved) {
+                    ui.label(RichText::new(format!("⚠ {warning}")).color(theme::ACCENT_WARM));
+                }
+
                 if ui.button("Save").clicked() {
                     self.message = Some(save(solved));
                 }
@@ -198,45 +226,48 @@ impl Calibrator {
             .clicked()
         {
             self.views.clear();
+            self.poses.clear();
             self.result = None;
             self.message = None;
         }
     }
 
-    /// Returns `true` if the last frame shows the board where the last added view had it, so
-    /// adding it again would count one pose twice.
+    /// Returns `true` if the last frame shows the board in the pose of a view already added,
+    /// so adding it would count one pose twice.
     fn is_last_view(&self) -> bool {
-        self.views.last().is_some_and(|view| {
-            let still = self
-                .crossings
-                .iter()
-                .filter(|c| {
-                    view.image
-                        .iter()
-                        .any(|p| (p - c.pixel).norm() <= SAME_POSE_PX)
-                })
-                .count();
-            still * 2 >= self.crossings.len()
-        })
+        let Some(now) = Pose::of(&self.view_of_crossings(), self.size) else {
+            return true;
+        };
+        self.poses
+            .iter()
+            .any(|pose| pose.is_same(&now, self.size[0]))
     }
 
-    /// Adds the last frame's crossings as a view; starts over if the image setup changed.
-    fn add_view(&mut self, setup: Setup) {
-        if self.setup.is_some_and(|s| s != setup) {
-            self.views.clear();
-            self.result = None;
-            self.message = Some("image size or orientation changed: started over".into());
-        }
-
-        self.setup = Some(setup);
-        self.views.push(View {
+    /// Returns the last frame's crossings as a view, in board millimetres and pixels.
+    fn view_of_crossings(&self) -> View {
+        View {
             board: self
                 .crossings
                 .iter()
                 .map(|c| Point2::new(f64::from(c.i) * SPACING_MM, f64::from(c.j) * SPACING_MM))
                 .collect(),
             image: self.crossings.iter().map(|c| c.pixel).collect(),
-        });
+        }
+    }
+
+    /// Adds the last frame's crossings as a view; starts over if the image setup changed.
+    fn add_view(&mut self, setup: Setup) {
+        if self.setup.is_some_and(|s| s != setup) {
+            self.views.clear();
+            self.poses.clear();
+            self.result = None;
+            self.message = Some("image size or orientation changed: started over".into());
+        }
+
+        self.setup = Some(setup);
+        let view = self.view_of_crossings();
+        self.poses.extend(Pose::of(&view, self.size));
+        self.views.push(view);
     }
 
     /// Starts solving the collected views in the background.
@@ -277,6 +308,65 @@ impl Calibrator {
         for c in &self.crossings {
             painter.circle_stroke(place(c.pixel), 2.5, Stroke::new(1.2, colour));
         }
+    }
+}
+
+/// What tells two poses of the board apart, independent of how the lattice is numbered: the
+/// local area of a grid cell at 3 × 3 fixed points across the image, which a tilt or a change
+/// of distance changes, and the centre of the crossings, which a shift moves.
+struct Pose {
+    /// Logarithm of the image area of one square millimetre of board at each sample point.
+    log_areas: [f64; 9],
+    /// Mean position of the crossings, in pixels.
+    centre: Point2<f64>,
+}
+
+impl Pose {
+    /// Returns the pose of a view in an image `[width, height]` pixels large, or `None` if it
+    /// has no usable homography.
+    fn of(view: &View, [width, height]: [f64; 2]) -> Option<Self> {
+        let h = fit_homography(&view.board, &view.image)?;
+        let inverse = h.try_inverse()?;
+        let map = |m: &nalgebra::Matrix3<f64>, p: Point2<f64>| {
+            let q = m * p.to_homogeneous();
+            Point2::new(q.x / q.z, q.y / q.z)
+        };
+        let mut log_areas = [0.0; 9];
+        for (k, area) in log_areas.iter_mut().enumerate() {
+            let (fx, fy) = (
+                0.2 + 0.3 * f64::from(u8::try_from(k % 3).ok()?),
+                0.2 + 0.3 * f64::from(u8::try_from(k / 3).ok()?),
+            );
+            let sample = Point2::new(fx * width, fy * height);
+            let board = map(&inverse, sample);
+            let origin = map(&h, board);
+            let along = map(&h, board + nalgebra::Vector2::new(1.0, 0.0)) - origin;
+            let across = map(&h, board + nalgebra::Vector2::new(0.0, 1.0)) - origin;
+            *area = (along.x * across.y - along.y * across.x)
+                .abs()
+                .max(f64::MIN_POSITIVE)
+                .ln();
+        }
+
+        let count = f64::from(u32::try_from(view.image.len()).ok()?);
+        let centre = Point2::from(
+            view.image
+                .iter()
+                .fold(nalgebra::Vector2::zeros(), |s, p| s + p.coords)
+                / count,
+        );
+        Some(Self { log_areas, centre })
+    }
+
+    /// Returns `true` if `other` is the same pose: every cell area within [`SAME_POSE_AREA`]
+    /// and the centre within [`SAME_POSE_SHIFT`] of the image `width`.
+    fn is_same(&self, other: &Self, width: f64) -> bool {
+        let areas = self
+            .log_areas
+            .iter()
+            .zip(&other.log_areas)
+            .all(|(a, b)| (a - b).abs() < SAME_POSE_AREA.ln_1p());
+        areas && (self.centre - other.centre).norm() < SAME_POSE_SHIFT * width
     }
 }
 
@@ -323,6 +413,59 @@ fn solve(views: &[View], setup: Setup) -> Result<Solved, String> {
         held_out,
         setup,
     })
+}
+
+/// Shows the built-in calibration, which holds until a solve replaces it.
+fn show_default(ui: &mut egui::Ui) {
+    let i = ESP32_CAM_QVGA;
+    ui.label(RichText::new("Default: this ESP32-CAM at QVGA").color(theme::TEXT_MUTED));
+    for line in [
+        format!(
+            "fx {:.1}  fy {:.1}  cx {:.1}  cy {:.1}",
+            i.fx, i.fy, i.cx, i.cy
+        ),
+        format!("k1 {:+.4}  k2 {:+.4}", i.k1, i.k2),
+    ] {
+        ui.label(RichText::new(line).monospace().size(11.0));
+    }
+}
+
+/// Returns what makes a solve doubtful: a high error over the views used or held out, no
+/// views held out, or a principal point far from the image centre.
+fn warnings(solved: &Solved) -> Vec<String> {
+    let c = &solved.calibration;
+    let i = c.intrinsics;
+    let [width, height] = solved
+        .setup
+        .size
+        .map(|n| f64::from(u32::try_from(n).unwrap_or(0)));
+    let mut warnings = Vec::new();
+    if c.rms > POOR_RMS_PX {
+        warnings.push(format!(
+            "error {:.2} px is high (good: below 0.5): crossings are probably misnumbered; \
+             clear and collect new views",
+            c.rms
+        ));
+    }
+
+    match solved.held_out {
+        Some(held_out) if held_out > POOR_RMS_PX => warnings.push(format!(
+            "held-out views miss by {held_out:.2} px: the fit does not carry over to new poses"
+        )),
+        Some(_) => {}
+        None => warnings.push(format!(
+            "fewer than {HOLD_OUT_FROM} views: none held out, so nothing checks the fit"
+        )),
+    }
+
+    let (dx, dy) = (i.cx - (width - 1.0) / 2.0, i.cy - (height - 1.0) / 2.0);
+    if dx.abs() > OFF_CENTRE * width || dy.abs() > OFF_CENTRE * height {
+        warnings.push(format!(
+            "principal point lies {dx:+.0}, {dy:+.0} px from the image centre: implausible"
+        ));
+    }
+
+    warnings
 }
 
 /// Shows the intrinsics with their uncertainty and the errors.
@@ -391,9 +534,57 @@ fn save(solved: &Solved) -> String {
             .held_out
             .map_or_else(|| "nan".to_owned(), |e| format!("{e:.4}")),
     );
+    let mut header = String::new();
+    for warning in warnings(solved) {
+        header.push_str("# WARNING: ");
+        header.push_str(&warning);
+        header.push('\n');
+    }
+    let text = if header.is_empty() {
+        text
+    } else {
+        format!("{header}\n{text}")
+    };
     let path = format!("calibration-{width}x{height}.toml");
     match std::fs::write(&path, text) {
         Ok(()) => format!("saved {path}"),
         Err(e) => format!("could not write {path}: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Returns a view of an 8 × 6 grid seen through the homography `h`, numbered from
+    /// `(i0, j0)`, with the board's x axis along `i` or, if `turned`, along `j`.
+    fn view(h: &nalgebra::Matrix3<f64>, i0: i32, j0: i32, turned: bool) -> View {
+        let mut view = View::default();
+        for i in 0..8 {
+            for j in 0..6 {
+                let board = Point2::new(f64::from(i) * SPACING_MM, f64::from(j) * SPACING_MM);
+                let q = h * board.to_homogeneous();
+                let (ni, nj) = if turned { (j, -i) } else { (i, j) };
+                view.board.push(Point2::new(
+                    f64::from(ni + i0) * SPACING_MM,
+                    f64::from(nj + j0) * SPACING_MM,
+                ));
+                view.image.push(Point2::new(q.x / q.z, q.y / q.z));
+            }
+        }
+
+        view
+    }
+
+    #[test]
+    fn numbering_does_not_change_the_pose_but_a_tilt_does() {
+        let size = [320.0, 240.0];
+        let square = nalgebra::Matrix3::new(2.0, 0.0, 90.0, 0.0, 2.0, 60.0, 0.0, 0.0, 1.0);
+        let tilted = nalgebra::Matrix3::new(2.0, 0.0, 90.0, 0.0, 2.0, 60.0, 0.003, 0.0, 1.0);
+        let pose = Pose::of(&view(&square, 0, 0, false), size).unwrap();
+        let renumbered = Pose::of(&view(&square, -3, 5, true), size).unwrap();
+        let other = Pose::of(&view(&tilted, 0, 0, false), size).unwrap();
+        assert!(pose.is_same(&renumbered, size[0]), "renumbered");
+        assert!(!pose.is_same(&other, size[0]), "tilted");
     }
 }

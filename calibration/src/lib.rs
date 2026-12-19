@@ -24,7 +24,7 @@ mod grid;
 mod homography;
 mod solve;
 
-pub use camera::Intrinsics;
+pub use camera::{ESP32_CAM_QVGA, ESP32_CAM_QVGA_SNAPSHOTS, Intrinsics};
 pub use grid::{Crossing, MIN_CROSSINGS, detect};
 pub use homography::fit as fit_homography;
 pub use solve::{Calibration, Error, View, calibrate, fit_pose};

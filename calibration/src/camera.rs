@@ -20,6 +20,32 @@ pub struct Intrinsics {
     pub k2: f64,
 }
 
+/// The calibration of this project's AI-Thinker ESP32-CAM (OV3660) at QVGA, 320 × 240, with the
+/// sensor's mirror and flip off, and the default. Found on 2026-12-19 with the viewer from 22
+/// handheld views of a cutting mat with a 1 cm grid: 0.40 px error over 17 views, 0.69 px over
+/// the 5 held out. The focal length is not checked against a measured distance yet. Another
+/// module's lens differs, and so does every other image size: calibrate those. The file
+/// `calibration-320x240.toml` in the repository holds the same values.
+pub const ESP32_CAM_QVGA: Intrinsics = Intrinsics {
+    fx: 186.1605,
+    fy: 185.8108,
+    cx: 151.1522,
+    cy: 125.0244,
+    k1: -0.053_446,
+    k2: 0.026_257,
+};
+
+/// The first calibration of the same camera, kept for comparison: 9 handheld snapshots,
+/// 0.40 px error, no views held out. Its focal length is 2.5 % above [`ESP32_CAM_QVGA`].
+pub const ESP32_CAM_QVGA_SNAPSHOTS: Intrinsics = Intrinsics {
+    fx: 190.86,
+    fy: 190.15,
+    cx: 149.07,
+    cy: 125.09,
+    k1: -0.0610,
+    k2: 0.0360,
+};
+
 impl Intrinsics {
     /// Number of parameters, in the order of [`Self::to_array`].
     pub const LEN: usize = 6;

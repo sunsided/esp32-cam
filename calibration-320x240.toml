@@ -1,0 +1,19 @@
+# Camera calibration of the ESP32-CAM's OV3660, from 17 views of a 10 mm grid.
+# Pixel coordinates count from the centre of the top left pixel.
+# Valid only for this image size and sensor orientation.
+# Model: x' = x (1 + k1 r² + k2 r⁴) on normalised coordinates, u = fx x' + cx.
+
+width = 320
+height = 240
+mirror = false
+flip = false
+
+fx = 186.1605
+fy = 185.8108
+cx = 151.1522
+cy = 125.0244
+k1 = -0.053446
+k2 = 0.026257
+
+rms_px = 0.4021
+held_out_rms_px = 0.6886
