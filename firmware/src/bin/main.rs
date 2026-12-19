@@ -37,13 +37,17 @@ const XCLK_HZ: u32 = 20_000_000;
 /// at full power.
 const FLASH_MAX_PCT: u8 = 50;
 
-/// The brightest point of the flash LED's breathing, in 1/8192 of full duty: faint, just
-/// visible.
-const BREATH_PEAK: u16 = 16;
+/// PWM frequency of the breathing. Slow, so that even the faintest glow is a pulse of a few
+/// microseconds, which the LED driver can switch; at 5 kHz such pulses stay dark.
+const BREATH_HZ: u32 = 250;
 
-/// PWM cycles per duty step of the breathing: 16 steps of 469 cycles at 5 kHz make 1.5 s up
+/// The brightest point of the flash LED's breathing, in 1/65536 of full duty: about 0.1 %,
+/// a 4 µs pulse at 250 Hz.
+const BREATH_PEAK: u16 = 64;
+
+/// PWM cycles per duty step of the breathing: 64 steps of 6 cycles at 250 Hz make 1.5 s up
 /// and 1.5 s down.
-const BREATH_CYCLES_PER_STEP: u16 = 469;
+const BREATH_CYCLES_PER_STEP: u16 = 6;
 
 /// Holds the JPEG image that is being collected.
 static mut IMAGE: [u8; MAX_IMAGE] = [0; MAX_IMAGE];
@@ -82,13 +86,22 @@ fn main() -> ! {
     .unwrap();
     delay.delay_millis(20);
 
-    // Flash LED: 5 kHz PWM with 13 bits, fine enough for a faint glow.
+    // Flash LED: 5 kHz PWM as a light, so that it leaves no bands in the image; 250 Hz with
+    // 16 bits for the faint breathing.
     let mut lstimer = ledc.timer::<LowSpeed>(timer::Number::Timer0);
     lstimer
         .configure(timer::config::Config {
-            duty: timer::config::Duty::Duty13Bit,
+            duty: timer::config::Duty::Duty8Bit,
             clock_source: timer::LSClockSource::APBClk,
             frequency: Rate::from_khz(5),
+        })
+        .unwrap();
+    let mut breath_timer = ledc.timer::<LowSpeed>(timer::Number::Timer1);
+    breath_timer
+        .configure(timer::config::Config {
+            duty: timer::config::Duty::Duty16Bit,
+            clock_source: timer::LSClockSource::APBClk,
+            frequency: Rate::from_hz(BREATH_HZ),
         })
         .unwrap();
     let mut flash = ledc.channel(channel::Number::Channel1, p.GPIO4);
@@ -100,6 +113,7 @@ fn main() -> ! {
         })
         .unwrap();
     let mut flash_pct = 0u8;
+    let mut breathing = false;
     let mut breath_rising = true;
 
     let i2c = I2c::new(
@@ -173,13 +187,29 @@ fn main() -> ! {
         }
 
         if flash_pct == 0 {
+            if !breathing {
+                // The hardware fade starts from 0 on the slow timer.
+                let _ = flash.configure(channel::config::Config {
+                    timer: &breath_timer,
+                    duty_pct: 0,
+                    drive_mode: DriveMode::PushPull,
+                });
+                breathing = true;
+                breath_rising = true;
+            }
+
             breathe(&flash, &mut breath_rising);
         }
 
         if let Some(command) = link.poll_command() {
             if let Command::Flash(pct) = command {
                 flash_pct = pct.min(FLASH_MAX_PCT);
-                let _ = flash.set_duty(flash_pct);
+                breathing = false;
+                let _ = flash.configure(channel::config::Config {
+                    timer: &lstimer,
+                    duty_pct: flash_pct,
+                    drive_mode: DriveMode::PushPull,
+                });
             }
 
             if let Err(e) = apply(&mut sensor, command) {
@@ -199,13 +229,14 @@ fn main() -> ! {
 
         if last_report.elapsed() > Duration::from_secs(2) {
             link.log(format_args!(
-                "frames={frames} format={:?} size={:?} overflows={} analysis_us={} wait_us={} motion_error={:?}{}",
+                "frames={frames} format={:?} size={:?} overflows={} analysis_us={} wait_us={} motion_error={:?} flash_duty={}{}",
                 sensor.config().format,
                 sensor.config().frame_size,
                 assembler.overflows(),
                 timing.analysis_us,
                 timing.wait_us,
                 timing.error,
+                flash_duty(),
                 if frame_len(sensor.config()).is_some_and(|len| len > MAX_IMAGE) {
                     " (frame larger than the 128 KB buffer: not captured)"
                 } else {
@@ -344,6 +375,17 @@ fn wait_for_frame_start(capture: &Capture<'_>) -> bool {
     }
 
     true
+}
+
+/// Returns the current duty of the flash LED channel, in units of its timer.
+fn flash_duty() -> u32 {
+    // The register holds four fractional bits.
+    esp_hal::peripherals::LEDC::regs()
+        .lsch(1)
+        .duty_r()
+        .read()
+        .bits()
+        >> 4
 }
 
 /// Lets the flash LED breathe faintly: starts the next hardware fade, up or down, once the

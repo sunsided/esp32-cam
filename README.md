@@ -40,8 +40,9 @@ QXGA), JPEG quantization, auto exposure, auto gain, auto white balance, mirror, 
 the flash LED brightness. The viewer sends a command packet; the firmware applies it and
 answers with the settings it reads back from the sensor, so the card shows what the sensor
 does. The firmware caps the flash LED at 50 % duty, because the LED has no thermal protection.
-At 0 % the LED breathes faintly (up to 16/8192 duty, a 3 s cycle) to show that the camera
-runs; the LEDC fades it in hardware.
+At 0 % the LED breathes faintly (up to about 0.1 % duty, a 3 s cycle) to show that the camera
+runs; the LEDC fades it in hardware. The breathing uses a 250 Hz PWM: at the 5 kHz of the
+flash setting, pulses that short stay dark, because the LED driver does not switch them.
 
 Images above 128 KB are dropped (the firmware's buffer). At large frame sizes, raise the
 quantization value.
