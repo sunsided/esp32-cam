@@ -999,9 +999,9 @@ dependencies = [
 
 [[package]]
 name = "ov3660"
-version = "0.2.0"
+version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2487af92de1c7042b6d545eaea9f055b51d70a19f912554a07968e0307fbfa34"
+checksum = "b525866e3e95d028dcac59d3945c1ba795594bb7068fda2413c84e6377b8d454"
 dependencies = [
  "embedded-hal 1.0.0",
  "ov3660-registers",
