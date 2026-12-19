@@ -1,4 +1,5 @@
-//! Cuts JPEG images out of the byte stream of a camera.
+//! Cuts JPEG images out of the byte stream of a camera, or collects uncompressed images of
+//! a fixed length.
 //!
 //! The sensor sends one image after the other, with fill bytes between them. An image
 //! starts with the SOI marker `FF D8` and ends with the EOI marker `FF D9`. Inside the
@@ -38,6 +39,8 @@ pub struct Assembler<'a> {
     previous: u8,
     /// Images dropped because they did not fit into `buffer`.
     overflows: u32,
+    /// `Some(n)` in raw mode: every byte belongs to the image, which ends after `n` bytes.
+    fixed: Option<usize>,
 }
 
 impl<'a> Assembler<'a> {
@@ -50,14 +53,30 @@ impl<'a> Assembler<'a> {
             state: State::Searching,
             previous: 0,
             overflows: 0,
+            fixed: None,
         }
     }
 
     /// Forgets the image that is being collected and waits for the next SOI.
     pub fn reset(&mut self) {
+        self.fixed = None;
         self.state = State::Searching;
         self.len = 0;
         self.previous = 0;
+    }
+
+    /// Forgets the image that is being collected and treats the next `len` bytes as one
+    /// uncompressed image. Call it at the start of a frame. A `len` longer than the buffer
+    /// counts as an overflow at once.
+    pub fn collect_exactly(&mut self, len: usize) {
+        self.reset();
+        if len > self.buffer.len() {
+            self.overflows = self.overflows.saturating_add(1);
+            return;
+        }
+
+        self.fixed = Some(len);
+        self.state = State::Collecting;
     }
 
     /// Returns the number of images dropped because they did not fit.
@@ -73,6 +92,7 @@ impl<'a> Assembler<'a> {
         for (index, &byte) in bytes.iter().enumerate() {
             if self.step(byte) {
                 let image = self.buffer.get(..self.len).unwrap_or(&[]);
+                // Raw mode takes one image per `collect_exactly`.
                 self.state = State::Searching;
                 self.previous = 0;
                 return (index.saturating_add(1), Some(image));
@@ -84,6 +104,15 @@ impl<'a> Assembler<'a> {
 
     /// Processes one byte and returns `true` if it completed an image.
     fn step(&mut self, byte: u8) -> bool {
+        if let Some(target) = self.fixed {
+            if self.state == State::Searching {
+                return false;
+            }
+
+            self.append(byte);
+            return self.len == target;
+        }
+
         let previous = core::mem::replace(&mut self.previous, byte);
         match self.state {
             State::Searching if previous == 0xFF && byte == 0xD8 => {
@@ -135,6 +164,32 @@ mod tests {
             Some(&[0xFF, 0xD8, 0xFF, 0x00, 0xFF, 0xD9][..]),
             "whole image"
         );
+    }
+
+    #[test]
+    fn raw_mode_takes_exactly_the_length() {
+        let mut buffer = [0; 8];
+        let mut assembler = Assembler::new(&mut buffer);
+        assembler.collect_exactly(3);
+        assert_eq!(
+            assembler.push(&[0xFF, 0xD9]),
+            (2, None),
+            "markers mean nothing in raw mode"
+        );
+        let (used, image) = assembler.push(&[7, 8]);
+        assert_eq!(
+            (used, image),
+            (1, Some(&[0xFF, 0xD9, 7][..])),
+            "three bytes, then stop"
+        );
+        assert_eq!(
+            assembler.push(&[1, 2, 3]),
+            (3, None),
+            "idle until the next frame"
+        );
+
+        assembler.collect_exactly(9);
+        assert_eq!(assembler.overflows(), 1, "longer than the buffer");
     }
 
     #[test]

@@ -12,6 +12,6 @@ workspace = true
 [dependencies]
 cam-protocol = { path = "../protocol" }
 eframe = "0.38.1"
-image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 serialport = "4.10.1"
 ov3660 = { path = "../../drivers/ov3660/ov3660" }

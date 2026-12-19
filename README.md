@@ -35,14 +35,22 @@ carrier wires to `EN`.
 
 ## Camera controls
 
-The CAMERA card changes the sensor while it streams: frame size (QQVGA to QXGA), JPEG
-quantization, auto exposure, auto gain, auto white balance, mirror, flip, color bars, and
+The CAMERA card changes the sensor while it streams: pixel format, frame size (QQVGA to
+QXGA), JPEG quantization, auto exposure, auto gain, auto white balance, mirror, flip, color bars, and
 the flash LED brightness. The viewer sends a command packet; the firmware applies it and
 answers with the settings it reads back from the sensor, so the card shows what the sensor
 does. The firmware caps the flash LED at 50 % duty, because the LED has no thermal protection.
 
 Images above 128 KB are dropped (the firmware's buffer). At large frame sizes, raise the
 quantization value.
+
+Besides JPEG, the sensor sends YUV 4:2:2, grayscale, RGB565 (high byte first) and raw Bayer
+data. For these, the firmware waits for the end of the `VSYNC` pulse and sends exactly one
+frame as a raw packet; the viewer converts it to RGB (raw Bayer shows as luminance, without
+demosaicing). An uncompressed frame must fit the 128 KB buffer, so the viewer offers only the
+sizes that do: up to QQVGA for the 2-byte formats, up to CIF for the 1-byte formats. The link
+limits these to a few frames per second. The color-bar test pattern rolls by design: its
+stripe moves from frame to frame.
 
 ## Performance
 

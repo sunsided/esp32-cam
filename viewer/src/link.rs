@@ -9,7 +9,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use cam_protocol::control::{self, Settings};
-use cam_protocol::{Kind, Parse, encode_header, encode_trailer, parse};
+use cam_protocol::{Kind, Parse, RawHeader, encode_header, encode_trailer, parse};
 use eframe::egui::{self, ColorImage};
 use serialport::SerialPort;
 
@@ -26,15 +26,17 @@ const MAX_CONSOLE_LINE: usize = 160;
 pub struct Frame {
     /// The pixels, ready for a texture.
     pub image: ColorImage,
-    /// The JPEG as received, for snapshots.
-    pub jpeg: Vec<u8>,
+    /// The JPEG as received, for snapshots; `None` for an uncompressed frame.
+    pub jpeg: Option<Vec<u8>>,
+    /// The payload size on the wire, in bytes.
+    pub wire_size: usize,
 }
 
 /// What the reader thread reports.
 pub enum Event {
     /// A complete, decoded image.
     Frame(Frame),
-    /// A JPEG packet with a valid CRC that did not decode.
+    /// An image packet with a valid CRC that did not decode.
     DecodeFailed,
     /// A log line from the firmware.
     DeviceLog(String),
@@ -223,6 +225,7 @@ impl Reader {
         let event = match kind {
             Kind::Log => Event::DeviceLog(String::from_utf8_lossy(payload).into_owned()),
             Kind::Jpeg => decode(payload).map_or(Event::DecodeFailed, Event::Frame),
+            Kind::Raw => decode_raw(payload).map_or(Event::DecodeFailed, Event::Frame),
             Kind::Settings => match Settings::decode(payload) {
                 Some(settings) => Event::Settings(settings),
                 None => return,
@@ -267,7 +270,19 @@ fn decode(jpeg: &[u8]) -> Option<Frame> {
     let image = ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
     Some(Frame {
         image,
-        jpeg: jpeg.to_vec(),
+        jpeg: Some(jpeg.to_vec()),
+        wire_size: jpeg.len(),
+    })
+}
+
+/// Converts an uncompressed frame, or returns `None` if it is malformed.
+fn decode_raw(payload: &[u8]) -> Option<Frame> {
+    let (header, pixels) = RawHeader::split(payload)?;
+    let image = crate::pixels::to_image(header, pixels)?;
+    Some(Frame {
+        image,
+        jpeg: None,
+        wire_size: payload.len(),
     })
 }
 

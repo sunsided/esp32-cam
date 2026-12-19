@@ -7,9 +7,9 @@
 #![no_std]
 #![no_main]
 
-use cam_protocol::Kind;
 use cam_protocol::control::{Command, Settings};
 use cam_protocol::jpeg::Assembler;
+use cam_protocol::{Kind, MAX_IMAGE, RawHeader};
 use esp_backtrace as _;
 use esp_hal::clock::CpuClock;
 use esp_hal::delay::Delay;
@@ -30,9 +30,6 @@ esp_bootloader_esp_idf::esp_app_desc!();
 
 /// The `XCLK` frequency fed to the sensor.
 const XCLK_HZ: u32 = 20_000_000;
-
-/// The largest JPEG image the firmware keeps, in bytes. Larger images are dropped.
-const MAX_IMAGE: usize = 128 * 1024;
 
 /// The highest flash LED duty in percent. The LED has no thermal protection and gets hot
 /// at full power.
@@ -141,29 +138,17 @@ fn main() -> ! {
     let image = unsafe { &mut *core::ptr::addr_of_mut!(IMAGE) };
     let mut assembler = Assembler::new(image);
     let mut frames = 0u32;
-    let mut send_us = 0u64;
-    let mut sent_bytes = 0u64;
     let mut last_report = Instant::now();
     capture.start();
     loop {
-        let sent = capture.poll(|bytes| {
-            let (_, image) = assembler.push(bytes);
-            image
-                .map(|image| {
-                    let t = Instant::now();
-                    link.send(Kind::Jpeg, image);
-                    send_us = t.elapsed().as_micros();
-                    sent_bytes += image.len() as u64;
-                })
-                .is_some()
-        });
+        let sent = match frame_len(sensor.config()) {
+            None => stream_jpeg(&mut capture, &mut assembler, &mut link),
+            Some(len) => capture_raw(&mut capture, &mut assembler, &mut link, &sensor, len),
+        };
 
         if sent {
             frames += 1;
             red.toggle();
-            assembler.reset();
-            // The ring overflowed while the UART was busy: start over at a clean frame.
-            capture.start();
         }
 
         if let Some(command) = link.poll_command() {
@@ -180,8 +165,8 @@ fn main() -> ! {
                 Kind::Settings,
                 &read_settings(&mut sensor, flash_pct).encode(),
             );
-            if matches!(command, Command::FrameSize(_)) {
-                // The image in progress has the old size: drop it.
+            if matches!(command, Command::FrameSize(_) | Command::PixelFormat(_)) {
+                // The image in progress has the old size or format: drop it.
                 assembler.reset();
                 capture.start();
             }
@@ -189,14 +174,111 @@ fn main() -> ! {
 
         if last_report.elapsed() > Duration::from_secs(2) {
             link.log(format_args!(
-                "frames={frames} sent={sent_bytes} last_send_us={send_us} bytes={} overflows={} i2s_raw={:#x}",
-                capture.bytes,
+                "frames={frames} format={:?} size={:?} overflows={}{}",
+                sensor.config().format,
+                sensor.config().frame_size,
                 assembler.overflows(),
-                capture.raw_status()
+                if frame_len(sensor.config()).is_some_and(|len| len > MAX_IMAGE) {
+                    " (frame larger than the 128 KB buffer: not captured)"
+                } else {
+                    ""
+                },
             ));
             last_report = Instant::now();
         }
     }
+}
+
+/// Returns the byte length of an uncompressed image, or `None` for JPEG.
+fn frame_len(config: &Config) -> Option<usize> {
+    let bytes_per_pixel = config.format.bytes_per_pixel()?;
+    let (width, height) = config.frame_size.dimensions();
+    Some(usize::from(width) * usize::from(height) * usize::from(bytes_per_pixel))
+}
+
+/// Feeds the captured bytes to the JPEG assembler and sends a finished image. Returns
+/// `true` if it sent one.
+fn stream_jpeg(
+    capture: &mut Capture<'_>,
+    assembler: &mut Assembler<'_>,
+    link: &mut Link<'_>,
+) -> bool {
+    let sent = capture.poll(|bytes| {
+        let (_, image) = assembler.push(bytes);
+        image.map(|image| link.send(Kind::Jpeg, image)).is_some()
+    });
+    if sent {
+        assembler.reset();
+        // The ring overflowed while the UART was busy: start over at a clean frame.
+        capture.start();
+    }
+
+    sent
+}
+
+/// Captures one uncompressed frame of `len` bytes from its start and sends it. Returns
+/// `true` if it sent one; `false` if the frame did not fit, or `VSYNC` or the data did not
+/// come in time.
+fn capture_raw<B: Interface>(
+    capture: &mut Capture<'_>,
+    assembler: &mut Assembler<'_>,
+    link: &mut Link<'_>,
+    sensor: &Ov3660<B>,
+    len: usize,
+) -> bool {
+    if len > MAX_IMAGE || !wait_for_frame_start(capture) {
+        // Too large: let commands through without busy-looping on VSYNC.
+        return false;
+    }
+
+    let config = sensor.config();
+    let format = PixelFormat::ALL
+        .iter()
+        .position(|f| *f == config.format)
+        .unwrap_or(0);
+    let (width, height) = config.frame_size.dimensions();
+    let header = RawHeader {
+        format: format as u8,
+        width,
+        height,
+    }
+    .encode();
+
+    assembler.collect_exactly(len);
+    capture.start();
+    let started = Instant::now();
+    let mut sent = false;
+    while !sent && started.elapsed() < Duration::from_secs(2) {
+        sent = capture.poll(|bytes| {
+            let (_, image) = assembler.push(bytes);
+            image
+                .map(|image| link.send_parts(Kind::Raw, &[&header, image]))
+                .is_some()
+        });
+    }
+
+    capture.stop();
+    assembler.reset();
+    sent
+}
+
+/// Waits for the end of the `VSYNC` pulse that starts a frame, for at most a second.
+fn wait_for_frame_start(capture: &Capture<'_>) -> bool {
+    let started = Instant::now();
+    let timeout = Duration::from_secs(1);
+    while !capture.vsync() {
+        if started.elapsed() > timeout {
+            return false;
+        }
+    }
+
+    while capture.vsync() {
+        if started.elapsed() > timeout {
+            return false;
+        }
+    }
+
+    true
 }
 
 /// Applies a camera command to the sensor. [`Command::Flash`] and [`Command::GetSettings`]
@@ -223,6 +305,12 @@ fn apply<B: Interface>(sensor: &mut Ov3660<B>, command: Command) -> Result<(), E
         Command::AutoExposure(on) => sensor.set_auto_exposure(on),
         Command::AutoGain(on) => sensor.set_auto_gain(on),
         Command::AutoWhiteBalance(on) => sensor.set_auto_white_balance(on),
+        Command::PixelFormat(index) => {
+            let format = PixelFormat::ALL
+                .get(usize::from(index))
+                .ok_or(Error::InvalidConfig)?;
+            sensor.set_pixel_format(*format)
+        }
         Command::Flash(_) | Command::GetSettings => Ok(()),
     }
 }
@@ -236,8 +324,13 @@ fn read_settings<B: Interface>(sensor: &mut Ov3660<B>, flash_pct: u8) -> Setting
         .position(|s| *s == config.frame_size)
         .unwrap_or(0);
     let aec = sensor.read::<AecPkManual>().ok();
+    let pixel_format = PixelFormat::ALL
+        .iter()
+        .position(|f| *f == config.format)
+        .unwrap_or(0);
     Settings {
         frame_size: frame_size as u8,
+        pixel_format: pixel_format as u8,
         quality: config.jpeg_quality,
         flash: flash_pct,
         test_pattern: sensor.read::<PreIspTest>().is_ok_and(|r| r.enable()),

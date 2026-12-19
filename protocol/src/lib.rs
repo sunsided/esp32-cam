@@ -53,6 +53,10 @@ pub const HEADER_LEN: usize = 9;
 /// Bytes after the payload: the CRC.
 pub const TRAILER_LEN: usize = 4;
 
+/// The largest image the firmware holds, in bytes. Larger JPEG images are dropped; larger
+/// uncompressed frames are not captured.
+pub const MAX_IMAGE: usize = 128 * 1024;
+
 /// The longest payload. A longer length field means the header is noise.
 pub const MAX_PAYLOAD: u32 = 256 * 1024;
 
@@ -68,6 +72,8 @@ pub enum Kind {
     Command = 3,
     /// The [`control::Settings`] of the device, after every command.
     Settings = 4,
+    /// One uncompressed image: a [`RawHeader`], then the pixels as the sensor sent them.
+    Raw = 5,
 }
 
 impl Kind {
@@ -79,8 +85,48 @@ impl Kind {
             2 => Some(Self::Log),
             3 => Some(Self::Command),
             4 => Some(Self::Settings),
+            5 => Some(Self::Raw),
             _ => None,
         }
+    }
+}
+
+/// The start of a [`Kind::Raw`] payload: what the pixels after it are.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct RawHeader {
+    /// Index into `ov3660::PixelFormat::ALL`.
+    pub format: u8,
+    /// Width in pixels.
+    pub width: u16,
+    /// Height in pixels.
+    pub height: u16,
+}
+
+impl RawHeader {
+    /// Bytes of the header on the wire.
+    pub const LEN: usize = 5;
+
+    /// Returns the wire bytes: format, then width and height, little endian.
+    #[must_use]
+    pub const fn encode(self) -> [u8; Self::LEN] {
+        let [w0, w1] = self.width.to_le_bytes();
+        let [h0, h1] = self.height.to_le_bytes();
+        [self.format, w0, w1, h0, h1]
+    }
+
+    /// Splits a [`Kind::Raw`] payload into its header and pixels.
+    #[must_use]
+    pub fn split(payload: &[u8]) -> Option<(Self, &[u8])> {
+        let (head, pixels) = payload.split_at_checked(Self::LEN)?;
+        let [format, w0, w1, h0, h1] = *head else {
+            return None;
+        };
+        let header = Self {
+            format,
+            width: u16::from_le_bytes([w0, w1]),
+            height: u16::from_le_bytes([h0, h1]),
+        };
+        Some((header, pixels))
     }
 }
 
@@ -301,6 +347,23 @@ mod tests {
             ],
             "the corrupted packet is dropped, the others survive"
         );
+    }
+
+    #[test]
+    fn raw_header_round_trips() {
+        let header = RawHeader {
+            format: 3,
+            width: 320,
+            height: 240,
+        };
+        let mut payload = header.encode().to_vec();
+        payload.extend_from_slice(&[1, 2]);
+        assert_eq!(
+            RawHeader::split(&payload),
+            Some((header, &[1, 2][..])),
+            "header, then pixels"
+        );
+        assert_eq!(RawHeader::split(&[1, 2]), None, "too short");
     }
 
     #[test]

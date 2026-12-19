@@ -4,12 +4,13 @@ use std::collections::VecDeque;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, FontId, Layout, Margin, Pos2, Rect, RichText,
-    Sense, Shape, Stroke, StrokeKind, TextureHandle, TextureOptions, Vec2,
+    self, Align, Align2, Color32, ColorImage, CornerRadius, FontId, Layout, Margin, Pos2, Rect,
+    RichText, Sense, Shape, Stroke, StrokeKind, TextureHandle, TextureOptions, Vec2,
 };
 
+use cam_protocol::MAX_IMAGE;
 use cam_protocol::control::{self, Settings};
-use ov3660::FrameSize;
+use ov3660::{FrameSize, PixelFormat};
 
 use crate::link::{self, Command, Event, Link};
 use crate::stats::Stats;
@@ -29,6 +30,34 @@ enum Source {
     App,
 }
 
+/// The last image, kept for a snapshot.
+enum Snapshot {
+    /// A JPEG as the camera made it.
+    Jpeg(Vec<u8>),
+    /// An uncompressed frame, converted for display.
+    Pixels(ColorImage),
+}
+
+impl Snapshot {
+    /// Writes the image to `path`: the JPEG bytes, or the pixels as PNG.
+    fn write(&self, path: &str) -> std::io::Result<()> {
+        match self {
+            Self::Jpeg(jpeg) => std::fs::write(path, jpeg),
+            Self::Pixels(image) => {
+                let [width, height] = image.resolution();
+                let rgba: Vec<u8> = image.pixels().iter().flat_map(Color32::to_array).collect();
+                let buffer = image::RgbaImage::from_raw(
+                    u32::try_from(width).unwrap_or(0),
+                    u32::try_from(height).unwrap_or(0),
+                    rgba,
+                )
+                .ok_or_else(|| std::io::Error::other("image size mismatch"))?;
+                buffer.save(path).map_err(std::io::Error::other)
+            }
+        }
+    }
+}
+
 /// The viewer state.
 pub struct Viewer {
     /// The serial ports found at the last refresh.
@@ -39,8 +68,9 @@ pub struct Viewer {
     link: Option<Link>,
     /// The texture of the last image.
     texture: Option<TextureHandle>,
-    /// The last image as JPEG, for snapshots.
-    last_jpeg: Option<Vec<u8>>,
+    /// The last image, for snapshots: the JPEG as received, or the converted pixels of an
+    /// uncompressed frame.
+    last_image: Option<Snapshot>,
     /// When the last image arrived.
     last_frame_at: Option<Instant>,
     /// Stream statistics.
@@ -65,7 +95,7 @@ impl Viewer {
             ports,
             link: None,
             texture: None,
-            last_jpeg: None,
+            last_image: None,
             last_frame_at: None,
             stats: Stats::default(),
             console: VecDeque::new(),
@@ -143,7 +173,11 @@ impl Viewer {
     /// Uploads a new image to the texture and records it.
     fn show_frame(&mut self, frame: link::Frame, ctx: &egui::Context) {
         self.stats
-            .record_frame(frame.jpeg.len(), frame.image.resolution());
+            .record_frame(frame.wire_size, frame.image.resolution());
+        let snapshot = match frame.jpeg {
+            Some(jpeg) => Snapshot::Jpeg(jpeg),
+            None => Snapshot::Pixels(frame.image.clone()),
+        };
         match &mut self.texture {
             Some(texture) => texture.set(frame.image, TextureOptions::LINEAR),
             None => {
@@ -152,7 +186,7 @@ impl Viewer {
             }
         }
 
-        self.last_jpeg = Some(frame.jpeg);
+        self.last_image = Some(snapshot);
         self.last_frame_at = Some(Instant::now());
     }
 
@@ -164,15 +198,20 @@ impl Viewer {
                 .is_some_and(|t| t.elapsed().as_secs_f32() < 1.0)
     }
 
-    /// Writes the last image to `snapshots/` and logs the path.
+    /// Writes the last image to `snapshots/`, JPEG as received or PNG, and logs the path.
     fn save_snapshot(&mut self) {
-        let Some(jpeg) = &self.last_jpeg else { return };
+        let Some(snapshot) = &self.last_image else {
+            return;
+        };
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_millis());
-        let path = format!("snapshots/esp32cam-{stamp}.jpg");
-        let result =
-            std::fs::create_dir_all("snapshots").and_then(|()| std::fs::write(&path, jpeg));
+        let extension = match snapshot {
+            Snapshot::Jpeg(_) => "jpg",
+            Snapshot::Pixels(_) => "png",
+        };
+        let path = format!("snapshots/esp32cam-{stamp}.{extension}");
+        let result = std::fs::create_dir_all("snapshots").and_then(|()| snapshot.write(&path));
         let text = match result {
             Ok(()) => format!("saved {path}"),
             Err(e) => format!("cannot save {path}: {e}"),
@@ -262,6 +301,7 @@ impl Viewer {
         };
 
         let mut commands = Vec::new();
+        pixel_format_selector(ui, &mut settings, &mut commands);
         frame_size_selector(ui, &mut settings, &mut commands);
         quality_slider(ui, &mut settings, &mut commands);
         switches(ui, &mut settings, &mut commands);
@@ -340,7 +380,7 @@ impl Viewer {
 
     /// Snapshot and view options.
     fn capture_controls(&mut self, ui: &mut egui::Ui) {
-        let can_save = self.last_jpeg.is_some();
+        let can_save = self.last_image.is_some();
         if ui
             .add_enabled(can_save, egui::Button::new("📷  Save snapshot"))
             .clicked()
@@ -677,8 +717,16 @@ fn frame_size_selector(
         .selected_text(label(current))
         .width(ui.available_width())
         .show_ui(ui, |ui| {
+            let format = pixel_format(settings);
             for (index, size) in (0u8..).zip(FrameSize::ALL) {
-                if ui.selectable_label(size == current, label(size)).clicked() && size != current {
+                let fits = fits(format, size);
+                let option =
+                    ui.add_enabled(fits, egui::Button::selectable(size == current, label(size)));
+                if option
+                    .on_disabled_hover_text("larger than the 128 KB frame buffer")
+                    .clicked()
+                    && size != current
+                {
                     settings.frame_size = index;
                     commands.push(control::Command::FrameSize(index));
                 }
@@ -781,4 +829,67 @@ fn flash_slider(ui: &mut egui::Ui, settings: &mut Settings, commands: &mut Vec<c
     if response.drag_stopped() || (response.changed() && !response.dragged()) {
         commands.push(control::Command::Flash(settings.flash));
     }
+}
+
+/// Returns the pixel format of the settings, JPEG if the index is unknown.
+fn pixel_format(settings: &Settings) -> PixelFormat {
+    PixelFormat::ALL
+        .get(usize::from(settings.pixel_format))
+        .copied()
+        .unwrap_or_default()
+}
+
+/// Returns `true` if a frame of `size` in `format` fits the firmware's buffer. JPEG always
+/// does; the firmware drops single images that do not.
+fn fits(format: PixelFormat, size: FrameSize) -> bool {
+    let (width, height) = size.dimensions();
+    format
+        .bytes_per_pixel()
+        .is_none_or(|bpp| usize::from(width) * usize::from(height) * usize::from(bpp) <= MAX_IMAGE)
+}
+
+/// Returns the display name of a pixel format.
+fn pixel_format_name(format: PixelFormat) -> &'static str {
+    match format {
+        PixelFormat::Jpeg => "JPEG",
+        PixelFormat::Yuv422 => "YUV 4:2:2",
+        PixelFormat::Grayscale => "Grayscale",
+        PixelFormat::Rgb565 => "RGB565",
+        PixelFormat::Raw => "Raw Bayer (as luminance)",
+    }
+}
+
+/// Draws the pixel format selector. Formats whose frame at the current size would not fit
+/// the firmware's buffer are disabled.
+fn pixel_format_selector(
+    ui: &mut egui::Ui,
+    settings: &mut Settings,
+    commands: &mut Vec<control::Command>,
+) {
+    let current = pixel_format(settings);
+    let size = FrameSize::ALL
+        .get(usize::from(settings.frame_size))
+        .copied()
+        .unwrap_or_default();
+    egui::ComboBox::from_id_salt("pixel_format")
+        .selected_text(pixel_format_name(current))
+        .width(ui.available_width())
+        .show_ui(ui, |ui| {
+            for (index, format) in (0u8..).zip(PixelFormat::ALL) {
+                let option = ui.add_enabled(
+                    fits(format, size),
+                    egui::Button::selectable(format == current, pixel_format_name(format)),
+                );
+                if option
+                    .on_disabled_hover_text(
+                        "frame larger than the 128 KB buffer: pick a smaller size first",
+                    )
+                    .clicked()
+                    && format != current
+                {
+                    settings.pixel_format = index;
+                    commands.push(control::Command::PixelFormat(index));
+                }
+            }
+        });
 }

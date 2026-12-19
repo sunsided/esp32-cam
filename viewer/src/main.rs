@@ -12,6 +12,7 @@
 
 mod app;
 mod link;
+mod pixels;
 mod stats;
 mod theme;
 

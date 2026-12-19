@@ -1,7 +1,7 @@
 //! Packets to the host over UART0, which the USB-serial bridge of the carrier board carries.
 
 use cam_protocol::control::Command;
-use cam_protocol::{Kind, Parse, encode_header, encode_trailer, parse};
+use cam_protocol::{Crc32, Kind, MAGIC, Parse, encode_header, parse};
 use core::fmt::Write as _;
 use esp_hal::Blocking;
 use esp_hal::uart::Uart;
@@ -66,9 +66,23 @@ impl<'d> Link<'d> {
 
     /// Sends one packet; blocks until the UART has taken every byte.
     pub fn send(&mut self, kind: Kind, payload: &[u8]) {
-        self.write_all(&encode_header(kind, payload.len() as u32));
-        self.write_all(payload);
-        self.write_all(&encode_trailer(kind, payload));
+        self.send_parts(kind, &[payload]);
+    }
+
+    /// Sends one packet whose payload is `parts`, one after the other, without copying
+    /// them together.
+    pub fn send_parts(&mut self, kind: Kind, parts: &[&[u8]]) {
+        let len: usize = parts.iter().map(|part| part.len()).sum();
+        let header = encode_header(kind, len as u32);
+        self.write_all(&header);
+        // The CRC covers kind, length and payload: the header after the magic.
+        let mut crc = Crc32::new().update(&header[MAGIC.len()..]);
+        for part in parts {
+            self.write_all(part);
+            crc = crc.update(part);
+        }
+
+        self.write_all(&crc.finish().to_le_bytes());
     }
 
     /// Sends a line of log text, cut at 256 bytes.

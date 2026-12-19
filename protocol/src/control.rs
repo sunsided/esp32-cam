@@ -28,6 +28,8 @@ pub enum Command {
     Flash(u8),
     /// Asks for the settings without changing anything.
     GetSettings,
+    /// Selects a pixel format: an index into `ov3660::PixelFormat::ALL`, JPEG first.
+    PixelFormat(u8),
 }
 
 impl Command {
@@ -45,6 +47,7 @@ impl Command {
             Self::AutoWhiteBalance(on) => [8, on as u8],
             Self::Flash(percent) => [9, percent],
             Self::GetSettings => [10, 0],
+            Self::PixelFormat(index) => [11, index],
         }
     }
 
@@ -64,12 +67,13 @@ impl Command {
             8 => Self::AutoWhiteBalance(on),
             9 => Self::Flash(arg),
             10 => Self::GetSettings,
+            11 => Self::PixelFormat(arg),
             _ => return None,
         })
     }
 }
 
-/// The camera settings as the device applied them. Four bytes on the wire.
+/// The camera settings as the device applied them. Five bytes on the wire.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -78,6 +82,8 @@ impl Command {
 pub struct Settings {
     /// Index into `ov3660::FrameSize::ALL`.
     pub frame_size: u8,
+    /// Index into `ov3660::PixelFormat::ALL`.
+    pub pixel_format: u8,
     /// JPEG quantization scale, 0 to 63.
     pub quality: u8,
     /// Flash LED brightness in percent.
@@ -97,27 +103,35 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// Returns the four wire bytes: frame size, quality, flash, then one bit per switch.
+    /// Returns the five wire bytes: frame size, quality, flash, one bit per switch, then
+    /// the pixel format.
     #[must_use]
-    pub const fn encode(self) -> [u8; 4] {
+    pub const fn encode(self) -> [u8; 5] {
         let flags = self.test_pattern as u8
             | (self.mirror as u8) << 1
             | (self.flip as u8) << 2
             | (self.auto_exposure as u8) << 3
             | (self.auto_gain as u8) << 4
             | (self.auto_white_balance as u8) << 5;
-        [self.frame_size, self.quality, self.flash, flags]
+        [
+            self.frame_size,
+            self.quality,
+            self.flash,
+            flags,
+            self.pixel_format,
+        ]
     }
 
     /// Reads settings, or returns `None` for a wrong length.
     #[must_use]
     pub fn decode(bytes: &[u8]) -> Option<Self> {
-        let [frame_size, quality, flash, flags] = *bytes else {
+        let [frame_size, quality, flash, flags, pixel_format] = *bytes else {
             return None;
         };
         let bit = |n: u8| flags & (1 << n) != 0;
         Some(Self {
             frame_size,
+            pixel_format,
             quality,
             flash,
             test_pattern: bit(0),
@@ -147,6 +161,7 @@ mod tests {
             Command::AutoWhiteBalance(true),
             Command::Flash(100),
             Command::GetSettings,
+            Command::PixelFormat(3),
         ] {
             assert_eq!(
                 Command::decode(&command.encode()),
@@ -163,6 +178,7 @@ mod tests {
     fn settings_round_trip() {
         let settings = Settings {
             frame_size: 4,
+            pixel_format: 2,
             quality: 12,
             flash: 30,
             test_pattern: true,

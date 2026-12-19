@@ -50,7 +50,7 @@ pub struct Pins<'d> {
 /// The I2S0 camera receiver and its DMA ring.
 pub struct Capture<'d> {
     /// The inputs, kept so their pin configuration stays.
-    _pins: Pins<'d>,
+    pins: Pins<'d>,
     /// The descriptor that the DMA finishes next.
     next: usize,
     /// Camera bytes taken out of the ring since [`start`](Self::start).
@@ -67,7 +67,7 @@ impl<'d> Capture<'d> {
         configure_camera_mode();
         link_ring();
         Self {
-            _pins: pins,
+            pins,
             next: 0,
             bytes: 0,
         }
@@ -121,6 +121,12 @@ impl<'d> Capture<'d> {
         }
 
         false
+    }
+
+    /// Returns `true` while `VSYNC` is high: the sensor marks a frame start with a high
+    /// pulse (`POLARITY_CTRL` = 0x21 in the vendor defaults).
+    pub fn vsync(&self) -> bool {
+        self.pins.vsync.is_high()
     }
 
     /// Returns the raw interrupt flags of I2S0, for diagnostics.
