@@ -11,7 +11,7 @@ path = "./src/bin/main.rs"
 [dependencies]
 esp-hal = { version = "~1.2.2", features = ["esp32", "unstable"] }
 cam-protocol = { path = "../protocol" }
-ov3660 = { path = "../../drivers/ov3660/ov3660" }
+ov3660 = "0.1"
 
 
 esp-bootloader-esp-idf = { version = "0.6.0", features = ["esp32"] }

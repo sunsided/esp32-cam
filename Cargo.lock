@@ -2383,6 +2383,8 @@ dependencies = [
 [[package]]
 name = "ov3660"
 version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "35555b530fc8e8492cdd4c6b4615ab1d4c4af63b80f157af63d4e1256ecdd874"
 dependencies = [
  "embedded-hal",
  "ov3660-registers",
@@ -2391,6 +2393,8 @@ dependencies = [
 [[package]]
 name = "ov3660-registers"
 version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9f9743d48927bc532dfb2015fd46b0feee14d2c26c4f2ff198c9b838fb01a0ba"
 dependencies = [
  "bitfield-struct",
  "hardware-registers",

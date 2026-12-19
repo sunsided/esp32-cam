@@ -18,7 +18,7 @@ flowchart LR
 | `protocol/` | `cam-protocol`: packet framing with CRC-32, and the JPEG assembler. `no_std`, shared. |
 | `viewer/`   | `cam-viewer`: the egui viewer.                                                         |
 
-The sensor driver is [`ov3660`](../drivers/ov3660), a path dependency.
+The sensor driver is [`ov3660`](https://crates.io/crates/ov3660) from crates.io.
 
 ## Run
 
