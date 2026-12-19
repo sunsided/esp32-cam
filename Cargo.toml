@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["protocol", "viewer", "vision"]
+members = ["calibration", "protocol", "viewer", "vision"]
 # The firmware builds for Xtensa with the esp toolchain, in its own workspace.
 exclude = ["firmware"]
 
@@ -11,3 +11,10 @@ unsafe_code = "forbid"
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
 mod_module_files = "deny"
+
+# The calibration solver runs dense linear algebra; unoptimized it takes seconds.
+[profile.dev.package.nalgebra]
+opt-level = 3
+
+[profile.dev.package.cam-calibration]
+opt-level = 3

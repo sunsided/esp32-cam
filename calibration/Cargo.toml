@@ -1,0 +1,16 @@
+[package]
+name = "cam-calibration"
+description = "Camera calibration from views of a flat grid: homographies, Zhang initialisation, Levenberg-Marquardt refinement"
+version = "0.1.0"
+edition = "2024"
+license = "EUPL-1.2 OR MIT OR Apache-2.0"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+nalgebra = "0.35.0"
+
+[dev-dependencies]
+image = { version = "0.25.10", default-features = false, features = ["png"] }

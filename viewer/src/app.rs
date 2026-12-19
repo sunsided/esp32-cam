@@ -12,6 +12,7 @@ use cam_protocol::control::{self, Settings};
 use cam_protocol::{MAX_IMAGE, motion};
 use ov3660::{FrameSize, PixelFormat};
 
+use crate::calibrate::{Calibrator, Setup};
 use crate::link::{self, Command, Event, Link};
 use crate::stats::Stats;
 use crate::theme;
@@ -95,6 +96,8 @@ pub struct Viewer {
     tracks: Tracks,
     /// Draws the keypoint tracks over the image.
     show_flow: bool,
+    /// Camera calibration from views of a grid board.
+    calibrator: Calibrator,
 }
 
 /// Which motion regions the viewer draws.
@@ -128,6 +131,7 @@ impl Viewer {
             previous_motion: None,
             tracks: Tracks::default(),
             show_flow: true,
+            calibrator: Calibrator::default(),
             motion_view: MotionView {
                 show: true,
                 min_blocks: 2,
@@ -170,6 +174,7 @@ impl Viewer {
 
     /// Applies every event the reader thread reported.
     fn pump_events(&mut self, ctx: &egui::Context) {
+        self.calibrator.poll();
         let mut events = Vec::new();
         if let Some(link) = &self.link {
             while let Some(event) = link.try_event() {
@@ -207,6 +212,7 @@ impl Viewer {
     fn show_frame(&mut self, frame: link::Frame, ctx: &egui::Context) {
         self.stats
             .record_frame(frame.wire_size, frame.image.resolution());
+        self.calibrator.observe(&frame.image);
         let snapshot = if let Some(jpeg) = frame.jpeg {
             self.tracks.clear();
             Snapshot::Jpeg(jpeg)
@@ -225,6 +231,18 @@ impl Viewer {
 
         self.last_image = Some(snapshot);
         self.last_frame_at = Some(Instant::now());
+    }
+
+    /// Returns the size and sensor orientation of the image on screen, for calibration;
+    /// `None` before the first image and the first settings.
+    fn calibration_setup(&self) -> Option<Setup> {
+        let settings = self.settings.as_ref()?;
+        let [width, height] = self.stats.resolution?;
+        Some(Setup {
+            size: [width, height],
+            mirror: settings.mirror,
+            flip: settings.flip,
+        })
     }
 
     /// Returns `true` if images arrived within the last second.
@@ -284,6 +302,10 @@ impl Viewer {
                 card(ui, "CAMERA", |ui| self.camera_controls(ui));
                 card(ui, "STREAM", |ui| self.stream_stats(ui));
                 card(ui, "CAPTURE", |ui| self.capture_controls(ui));
+                card(ui, "CALIBRATION", |ui| {
+                    let setup = self.calibration_setup();
+                    self.calibrator.controls(ui, setup);
+                });
             });
     }
 
@@ -538,6 +560,8 @@ impl Viewer {
         if self.show_flow {
             self.tracks.draw(&painter, rect, size, self.mirror);
         }
+
+        self.calibrator.draw(&painter, rect, size, self.mirror);
 
         self.hud(&painter, rect);
     }

@@ -15,3 +15,5 @@ eframe = "0.38.1"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 serialport = "4.10.1"
 ov3660 = "0.2"
+cam-calibration = { version = "0.1.0", path = "../calibration" }
+nalgebra = "0.35.0"

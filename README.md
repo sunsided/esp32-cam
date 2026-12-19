@@ -16,6 +16,7 @@ flowchart LR
 |-------------|----------------------------------------------------------------------------------------|
 | `firmware/` | `no_std` firmware on esp-hal 1.2 (Xtensa, `esp` toolchain). Own workspace.            |
 | `protocol/` | `cam-protocol`: packet framing with CRC-32, and the JPEG assembler. `no_std`, shared. |
+| `calibration/` | `cam-calibration`: grid detection and camera calibration (Zhang, Levenberg-Marquardt). |
 | `vision/`   | `cam-vision`: FAST-9 corners, BRIEF-256 descriptors and a keypoint tracker. `no_std`. |
 | `viewer/`   | `cam-viewer`: the egui viewer.                                                         |
 
@@ -117,6 +118,41 @@ corner test almost everywhere, and the first core waits about 350 ms per frame. 
 holds the first 128 matches in row order, so busy CIF frames lose matches at the bottom. The
 tracker's 640 keypoints (25 KB) and the APP core's 16 KB stack share the bootloader's RAM with
 the motion detector. JPEG images get no flow: their pixels would need a full decode.
+
+## Camera calibration
+
+The CALIBRATION card calibrates the lens from views of a board with a 1 cm grid of light lines,
+such as a cutting mat. Use grayscale at QVGA, with the flash at about 10 % if the room is dark.
+
+1. Tick *Detect grid*. The crossings found in each frame are circled: teal when they moved less
+   than 3 px since the frame before, amber when the board moved more.
+2. Hold the board steady and press *Add view* while the circles are teal, or tick *Auto add* to
+   collect every steady pose that differs from the last one. Collect about 15 views:
+   tilted 20–45° towards each side and diagonally, and some close enough that the grid reaches
+   the image corners. Collected crossings stay as grey dots, to show the coverage.
+3. Press *Solve*. From 8 views on, every fourth one is held out and checked against the result.
+4. *Save* writes `calibration-<width>x<height>.toml` to the working directory.
+
+The model is a pinhole with two radial distortion terms, `x' = x (1 + k1 r² + k2 r⁴)`; pixel
+coordinates count from the centre of the top left pixel. A calibration holds only for its image
+size and sensor orientation (mirror, flip), which the file records. The detector finds crossings
+by their Hessian (both curvatures negative), grows the lattice cell by cell from the centre, and
+drops crossings off their row or column; it tries coarse smoothing (σ 3.6, then 2.6, 1.8, 1.2)
+first, because close-ups show the mat's fine texture. A square-on board alone leaves the focal length open and is refused.
+
+The detector refines each crossing by fitting the two lines through it at light smoothing; on
+synthetic boards rendered through a known camera it is off by 0.05–0.09 px (median) and keeps
+the numbering right even where the lines recede to 3 px apart. *Add view* stays disabled while
+the board sits within 8 px of where the last view had it, so one pose cannot count twice.
+
+From 8 handheld snapshots the solver found fx ≈ fy ≈ 190 px at QVGA, an 80° horizontal field of
+view, the principal point at about (149, 125) and mild barrel distortion (k1 ≈ −0.06), with
+0.4 px error over the crossings kept (outliers, such as crossings on a hand, are dropped and
+counted). The ± values the panel shows come from the fit's covariance and understate the real
+uncertainty: two disjoint halves of the views differ by about 1 px in focal length and 3 px in
+cx, so read the result as ±1–2 px. A handheld mat also bends a little.
+`cargo run --release -p cam-calibration --example detect -- OUT_DIR snapshots/*.png` runs the
+same on saved snapshots and draws the lattice and the errors.
 
 ## Performance
 

@@ -11,6 +11,7 @@
 //! ```
 
 mod app;
+mod calibrate;
 mod link;
 mod pixels;
 mod stats;
