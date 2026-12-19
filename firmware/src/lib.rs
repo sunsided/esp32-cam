@@ -3,5 +3,6 @@
 
 #![no_std]
 
+pub mod analysis;
 pub mod camera;
 pub mod link;

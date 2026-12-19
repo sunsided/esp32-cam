@@ -8,8 +8,8 @@ use eframe::egui::{
     RichText, Sense, Shape, Stroke, StrokeKind, TextureHandle, TextureOptions, Vec2,
 };
 
-use cam_protocol::MAX_IMAGE;
 use cam_protocol::control::{self, Settings};
+use cam_protocol::{MAX_IMAGE, motion};
 use ov3660::{FrameSize, PixelFormat};
 
 use crate::link::{self, Command, Event, Link};
@@ -83,6 +83,11 @@ pub struct Viewer {
     mirror: bool,
     /// The camera settings as the device last reported them; `None` until it did.
     settings: Option<Settings>,
+    /// The motion found in the image on screen; `None` for an uncompressed image, which the
+    /// device does not analyze.
+    motion: Option<motion::Report>,
+    /// Draws the motion regions over the image.
+    show_motion: bool,
 }
 
 impl Viewer {
@@ -102,6 +107,8 @@ impl Viewer {
             one_to_one: false,
             mirror: false,
             settings: None,
+            motion: None,
+            show_motion: true,
         };
         if !viewer.port.is_empty() {
             viewer.connect(&cc.egui_ctx);
@@ -161,6 +168,7 @@ impl Viewer {
             Event::DeviceLog(text) => self.log(Source::Device, text),
             Event::Console(text) => self.log(Source::Raw, text),
             Event::Settings(settings) => self.settings = Some(settings),
+            Event::Motion(report) => self.motion = Some(report),
             Event::Skipped(n) => self.stats.skipped += n as u64,
             Event::Closed(reason) => {
                 self.link = None;
@@ -174,9 +182,11 @@ impl Viewer {
     fn show_frame(&mut self, frame: link::Frame, ctx: &egui::Context) {
         self.stats
             .record_frame(frame.wire_size, frame.image.resolution());
-        let snapshot = match frame.jpeg {
-            Some(jpeg) => Snapshot::Jpeg(jpeg),
-            None => Snapshot::Pixels(frame.image.clone()),
+        let snapshot = if let Some(jpeg) = frame.jpeg {
+            Snapshot::Jpeg(jpeg)
+        } else {
+            self.motion = None;
+            Snapshot::Pixels(frame.image.clone())
         };
         match &mut self.texture {
             Some(texture) => texture.set(frame.image, TextureOptions::LINEAR),
@@ -390,6 +400,7 @@ impl Viewer {
 
         ui.checkbox(&mut self.one_to_one, "Pixel size (1:1)");
         ui.checkbox(&mut self.mirror, "Mirror preview");
+        ui.checkbox(&mut self.show_motion, "Motion regions");
     }
 
     /// Draws the console with color per source, newest at the bottom.
@@ -455,6 +466,12 @@ impl Viewer {
             Stroke::new(1.0, border),
             StrokeKind::Outside,
         );
+        if self.show_motion
+            && let Some(report) = &self.motion
+        {
+            draw_motion(&painter, rect, size, report, self.mirror);
+        }
+
         self.hud(&painter, rect);
     }
 
@@ -464,8 +481,16 @@ impl Viewer {
             .stats
             .resolution
             .map_or(String::new(), |[w, h]| format!("{w}×{h}"));
+        let motion = self.motion.map_or(String::new(), |report| {
+            let blocks = f64::from(report.columns) * f64::from(report.rows);
+            let share = f64::from(report.changed) * 100.0 / blocks.max(1.0);
+            format!(
+                "  ·  motion {share:.0} % in {:.0} ms",
+                f64::from(report.analysis_us) / 1000.0
+            )
+        });
         let text = format!(
-            "{resolution}  ·  {:.1} fps  ·  {:.1} KB",
+            "{resolution}  ·  {:.1} fps  ·  {:.1} KB{motion}",
             self.stats.fps(),
             kib(self.stats.last_size)
         );
@@ -892,4 +917,43 @@ fn pixel_format_selector(
                 }
             }
         });
+}
+
+/// Draws the motion regions over the image at `rect`, which shows `size` pixels. A region
+/// counts 8×8 pixel blocks.
+fn draw_motion(
+    painter: &egui::Painter,
+    rect: Rect,
+    size: Vec2,
+    report: &motion::Report,
+    mirror: bool,
+) {
+    let scale = rect.width() / size.x;
+    for region in report.regions.as_slice() {
+        let left = f32::from(region.left) * 8.0 * scale;
+        let right = (f32::from(region.right) + 1.0) * 8.0 * scale;
+        let (left, right) = if mirror {
+            (rect.width() - right, rect.width() - left)
+        } else {
+            (left, right)
+        };
+        let top = f32::from(region.top) * 8.0 * scale;
+        let bottom = (f32::from(region.bottom) + 1.0) * 8.0 * scale;
+        let area = Rect::from_min_max(
+            rect.min + Vec2::new(left, top),
+            rect.min + Vec2::new(right, bottom),
+        )
+        .intersect(rect);
+        painter.rect_filled(
+            area,
+            CornerRadius::same(2),
+            theme::ACCENT_WARM.linear_multiply(0.12),
+        );
+        painter.rect_stroke(
+            area,
+            CornerRadius::same(2),
+            Stroke::new(1.5, theme::ACCENT_WARM),
+            StrokeKind::Inside,
+        );
+    }
 }

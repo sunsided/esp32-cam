@@ -9,6 +9,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use cam_protocol::control::{self, Settings};
+use cam_protocol::motion;
 use cam_protocol::{Kind, Parse, RawHeader, encode_header, encode_trailer, parse};
 use eframe::egui::{self, ColorImage};
 use serialport::SerialPort;
@@ -44,6 +45,8 @@ pub enum Event {
     Console(String),
     /// The camera settings the device reported.
     Settings(Settings),
+    /// The motion the device found in the JPEG image before.
+    Motion(motion::Report),
     /// Bytes outside packets, counted, since the last report.
     Skipped(usize),
     /// The port closed, with the reason if it failed.
@@ -228,6 +231,10 @@ impl Reader {
             Kind::Raw => decode_raw(payload).map_or(Event::DecodeFailed, Event::Frame),
             Kind::Settings => match Settings::decode(payload) {
                 Some(settings) => Event::Settings(settings),
+                None => return,
+            },
+            Kind::Motion => match motion::Report::decode(payload) {
+                Some(report) => Event::Motion(report),
                 None => return,
             },
             // Commands go to the device; one coming back is an echo or noise.

@@ -9,6 +9,7 @@
 
 use cam_protocol::control::{Command, Settings};
 use cam_protocol::jpeg::Assembler;
+use cam_protocol::motion;
 use cam_protocol::{Kind, MAX_IMAGE, RawHeader};
 use esp_backtrace as _;
 use esp_hal::clock::CpuClock;
@@ -21,6 +22,7 @@ use esp_hal::ledc::{HighSpeed, LSGlobalClkSource, Ledc, LowSpeed};
 use esp_hal::main;
 use esp_hal::time::{Duration, Instant, Rate};
 use esp_hal::uart::{Config as UartConfig, Uart};
+use firmware::analysis;
 use firmware::camera::{Capture, Pins};
 use firmware::link::{BAUD, Link};
 use ov3660::registers::{AecPkManual, IspControl01, PreIspTest};
@@ -137,12 +139,22 @@ fn main() -> ! {
     // SAFETY: main runs once; IMAGE is used only here.
     let image = unsafe { &mut *core::ptr::addr_of_mut!(IMAGE) };
     let mut assembler = Assembler::new(image);
+    let _app_core = analysis::start(p.CPU_CTRL);
+    let mut timing = Timing::default();
     let mut frames = 0u32;
     let mut last_report = Instant::now();
     capture.start();
     loop {
         let sent = match frame_len(sensor.config()) {
-            None => stream_jpeg(&mut capture, &mut assembler, &mut link),
+            None => {
+                let mut stream = Stream {
+                    capture: &mut capture,
+                    assembler: &mut assembler,
+                    link: &mut link,
+                    timing: &mut timing,
+                };
+                stream.jpeg(sensor.config().frame_size)
+            }
             Some(len) => capture_raw(&mut capture, &mut assembler, &mut link, &sensor, len),
         };
 
@@ -174,10 +186,12 @@ fn main() -> ! {
 
         if last_report.elapsed() > Duration::from_secs(2) {
             link.log(format_args!(
-                "frames={frames} format={:?} size={:?} overflows={}{}",
+                "frames={frames} format={:?} size={:?} overflows={} analysis_us={} wait_us={}{}",
                 sensor.config().format,
                 sensor.config().frame_size,
                 assembler.overflows(),
+                timing.analysis_us,
+                timing.wait_us,
                 if frame_len(sensor.config()).is_some_and(|len| len > MAX_IMAGE) {
                     " (frame larger than the 128 KB buffer: not captured)"
                 } else {
@@ -196,24 +210,58 @@ fn frame_len(config: &Config) -> Option<usize> {
     Some(usize::from(width) * usize::from(height) * usize::from(bytes_per_pixel))
 }
 
-/// Feeds the captured bytes to the JPEG assembler and sends a finished image. Returns
-/// `true` if it sent one.
-fn stream_jpeg(
-    capture: &mut Capture<'_>,
-    assembler: &mut Assembler<'_>,
-    link: &mut Link<'_>,
-) -> bool {
-    let sent = capture.poll(|bytes| {
-        let (_, image) = assembler.push(bytes);
-        image.map(|image| link.send(Kind::Jpeg, image)).is_some()
-    });
-    if sent {
-        assembler.reset();
-        // The ring overflowed while the UART was busy: start over at a clean frame.
-        capture.start();
-    }
+/// How long the last motion analysis took.
+#[derive(Default)]
+struct Timing {
+    /// Time the APP core spent on the analysis, in microseconds.
+    analysis_us: u32,
+    /// Time the PRO core waited for the analysis after sending the image, in microseconds.
+    wait_us: u64,
+}
 
-    sent
+/// What streaming JPEG images needs, borrowed from `main` for one call.
+struct Stream<'s, 'd, 'm> {
+    /// The camera capture.
+    capture: &'s mut Capture<'d>,
+    /// Cuts JPEG images out of the captured bytes.
+    assembler: &'s mut Assembler<'m>,
+    /// The serial link to the host.
+    link: &'s mut Link<'d>,
+    /// How long the last motion analysis took.
+    timing: &'s mut Timing,
+}
+
+impl Stream<'_, '_, '_> {
+    /// Feeds the captured bytes to the JPEG assembler and sends a finished image. The APP
+    /// core analyzes it for motion meanwhile; its report follows the image. Returns `true` if
+    /// it sent an image.
+    fn jpeg(&mut self, size: FrameSize) -> bool {
+        let sent = self.capture.poll(|bytes| {
+            let (_, image) = self.assembler.push(bytes);
+            image
+                .map(|image| {
+                    analysis::post(image, size);
+                    self.link.send(Kind::Jpeg, image);
+                    let started = Instant::now();
+                    let report = analysis::wait();
+                    self.timing.wait_us = started.elapsed().as_micros();
+                    if let Some(report) = report {
+                        self.timing.analysis_us = report.analysis_us;
+                        let mut wire = [0; motion::Report::MAX_LEN];
+                        let len = report.encode(&mut wire);
+                        self.link.send(Kind::Motion, &wire[..len]);
+                    }
+                })
+                .is_some()
+        });
+        if sent {
+            self.assembler.reset();
+            // The ring overflowed while the UART was busy: start over at a clean frame.
+            self.capture.start();
+        }
+
+        sent
+    }
 }
 
 /// Captures one uncompressed frame of `len` bytes from its start and sends it. Returns

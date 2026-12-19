@@ -52,6 +52,23 @@ sizes that do: up to QQVGA for the 2-byte formats, up to CIF for the 1-byte form
 limits these to a few frames per second. The color-bar test pattern rolls by design: its
 stripe moves from frame to frame.
 
+## Motion regions
+
+The firmware runs the motion detector of [`mjpeg-vision`](https://crates.io/crates/mjpeg-vision)
+over every JPEG image, on the second core of the ESP32 while the first one sends the image. The
+detector reads the DCT coefficients and never decodes pixels; it reports the 8×8 blocks that
+provably changed. The firmware merges blocks within one block of each other into regions,
+up to 16, and sends them in a motion packet after the image. The viewer draws them over the
+image (CAPTURE card: *Motion regions*) and shows the share of changed blocks and the analysis
+time in the overlay.
+
+- The analysis of a VGA image takes about 95 ms; sending it takes longer, so the frame rate
+  stays at about 5.5 fps. The console shows `wait_us`, the time the first core still waited.
+- The detector holds 80 × 60 blocks (48 KB in the RAM the bootloader frees). Images above VGA
+  and uncompressed formats are not analyzed.
+- Single blocks of sensor noise show up as small regions. A moving camera is untested; it
+  should change most blocks, which would merge into one region over most of the image.
+
 ## Performance
 
 VGA (640×480) JPEG at quality 12 is about 16 KB per image, which gives about 5.5 images per

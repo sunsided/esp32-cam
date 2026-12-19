@@ -43,6 +43,7 @@
 
 pub mod control;
 pub mod jpeg;
+pub mod motion;
 
 /// Marks the start of a packet.
 pub const MAGIC: [u8; 4] = [0xA5, 0x5A, b'C', b'M'];
@@ -74,6 +75,8 @@ pub enum Kind {
     Settings = 4,
     /// One uncompressed image: a [`RawHeader`], then the pixels as the sensor sent them.
     Raw = 5,
+    /// The [`motion::Report`] for the JPEG image sent just before.
+    Motion = 6,
 }
 
 impl Kind {
@@ -86,6 +89,7 @@ impl Kind {
             3 => Some(Self::Command),
             4 => Some(Self::Settings),
             5 => Some(Self::Raw),
+            6 => Some(Self::Motion),
             _ => None,
         }
     }
