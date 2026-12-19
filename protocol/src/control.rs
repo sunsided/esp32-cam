@@ -30,6 +30,8 @@ pub enum Command {
     GetSettings,
     /// Selects a pixel format: an index into `ov3660::PixelFormat::ALL`, JPEG first.
     PixelFormat(u8),
+    /// Tells the device that a host receives its images. The device answers nothing.
+    Heartbeat,
 }
 
 impl Command {
@@ -48,6 +50,7 @@ impl Command {
             Self::Flash(percent) => [9, percent],
             Self::GetSettings => [10, 0],
             Self::PixelFormat(index) => [11, index],
+            Self::Heartbeat => [12, 0],
         }
     }
 
@@ -68,6 +71,7 @@ impl Command {
             9 => Self::Flash(arg),
             10 => Self::GetSettings,
             11 => Self::PixelFormat(arg),
+            12 => Self::Heartbeat,
             _ => return None,
         })
     }
@@ -162,6 +166,7 @@ mod tests {
             Command::Flash(100),
             Command::GetSettings,
             Command::PixelFormat(3),
+            Command::Heartbeat,
         ] {
             assert_eq!(
                 Command::decode(&command.encode()),

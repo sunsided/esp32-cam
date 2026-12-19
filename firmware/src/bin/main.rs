@@ -16,7 +16,7 @@ use esp_hal::clock::CpuClock;
 use esp_hal::delay::Delay;
 use esp_hal::gpio::{DriveMode, Input, InputConfig, Level, Output, OutputConfig};
 use esp_hal::i2c::master::{Config as I2cConfig, I2c};
-use esp_hal::ledc::channel::{self, ChannelHW, ChannelIFace};
+use esp_hal::ledc::channel::{self, ChannelIFace};
 use esp_hal::ledc::timer::{self, TimerIFace};
 use esp_hal::ledc::{HighSpeed, LSGlobalClkSource, Ledc, LowSpeed};
 use esp_hal::main;
@@ -24,6 +24,7 @@ use esp_hal::time::{Duration, Instant, Rate};
 use esp_hal::uart::{Config as UartConfig, Uart};
 use firmware::analysis;
 use firmware::camera::{Capture, Pins};
+use firmware::flash::{self, FlashLed};
 use firmware::link::{BAUD, Link};
 use ov3660::registers::{AecPkManual, IspControl01, PreIspTest};
 use ov3660::{Config, Error, FrameSize, Interface, Ov3660, PixelFormat};
@@ -33,21 +34,9 @@ esp_bootloader_esp_idf::esp_app_desc!();
 /// The `XCLK` frequency fed to the sensor.
 const XCLK_HZ: u32 = 20_000_000;
 
-/// The highest flash LED duty in percent. The LED has no thermal protection and gets hot
-/// at full power.
-const FLASH_MAX_PCT: u8 = 50;
-
-/// PWM frequency of the breathing. Slow, so that even the faintest glow is a pulse of a few
-/// microseconds, which the LED driver can switch; at 5 kHz such pulses stay dark.
-const BREATH_HZ: u32 = 250;
-
-/// The brightest point of the flash LED's breathing, in 1/65536 of full duty: about 0.1 %,
-/// a 4 µs pulse at 250 Hz.
-const BREATH_PEAK: u16 = 64;
-
-/// PWM cycles per duty step of the breathing: 64 steps of 6 cycles at 250 Hz make 1.5 s up
-/// and 1.5 s down.
-const BREATH_CYCLES_PER_STEP: u16 = 6;
+/// How long the host may stay silent before the firmware stops streaming. The viewer sends
+/// a heartbeat every second.
+const HOST_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Holds the JPEG image that is being collected.
 static mut IMAGE: [u8; MAX_IMAGE] = [0; MAX_IMAGE];
@@ -101,20 +90,16 @@ fn main() -> ! {
         .configure(timer::config::Config {
             duty: timer::config::Duty::Duty16Bit,
             clock_source: timer::LSClockSource::APBClk,
-            frequency: Rate::from_hz(BREATH_HZ),
+            frequency: Rate::from_hz(flash::BREATH_HZ),
         })
         .unwrap();
-    let mut flash = ledc.channel(channel::Number::Channel1, p.GPIO4);
-    flash
-        .configure(channel::config::Config {
-            timer: &lstimer,
-            duty_pct: 0,
-            drive_mode: DriveMode::PushPull,
-        })
-        .unwrap();
-    let mut flash_pct = 0u8;
-    let mut breathing = false;
-    let mut breath_rising = true;
+    let mut flash = FlashLed::new(
+        ledc.channel(channel::Number::Channel1, p.GPIO4),
+        &lstimer,
+        &breath_timer,
+    );
+    let mut last_host: Option<Instant> = None;
+    let mut streaming = false;
 
     let i2c = I2c::new(
         p.I2C0,
@@ -139,7 +124,7 @@ fn main() -> ! {
 
     link.send(
         Kind::Settings,
-        &read_settings(&mut sensor, flash_pct).encode(),
+        &read_settings(&mut sensor, flash.pct()).encode(),
     );
 
     let pins = Pins {
@@ -166,50 +151,47 @@ fn main() -> ! {
     let mut timing = Timing::default();
     let mut frames = 0u32;
     let mut last_report = Instant::now();
-    capture.start();
     loop {
-        let sent = match frame_len(sensor.config()) {
-            None => {
-                let mut stream = Stream {
-                    capture: &mut capture,
-                    assembler: &mut assembler,
-                    link: &mut link,
-                    timing: &mut timing,
-                };
-                stream.jpeg(sensor.config().frame_size)
+        let host_listens = last_host.is_some_and(|at| at.elapsed() < HOST_TIMEOUT);
+        if host_listens != streaming {
+            // Start at a clean frame, or stop the DMA while nobody receives.
+            assembler.reset();
+            if host_listens {
+                capture.start();
+            } else {
+                capture.stop();
             }
-            Some(len) => capture_raw(&mut capture, &mut assembler, &mut link, &sensor, len),
-        };
+            streaming = host_listens;
+        }
+
+        flash.update(host_listens);
+        let sent = streaming
+            && match frame_len(sensor.config()) {
+                None => {
+                    let mut stream = Stream {
+                        capture: &mut capture,
+                        assembler: &mut assembler,
+                        link: &mut link,
+                        timing: &mut timing,
+                    };
+                    stream.jpeg(sensor.config().frame_size)
+                }
+                Some(len) => capture_raw(&mut capture, &mut assembler, &mut link, &sensor, len),
+            };
 
         if sent {
             frames += 1;
             red.toggle();
         }
 
-        if flash_pct == 0 {
-            if !breathing {
-                // The hardware fade starts from 0 on the slow timer.
-                let _ = flash.configure(channel::config::Config {
-                    timer: &breath_timer,
-                    duty_pct: 0,
-                    drive_mode: DriveMode::PushPull,
-                });
-                breathing = true;
-                breath_rising = true;
+        if let Some(command) = link.poll_command() {
+            last_host = Some(Instant::now());
+            if command == Command::Heartbeat {
+                continue;
             }
 
-            breathe(&flash, &mut breath_rising);
-        }
-
-        if let Some(command) = link.poll_command() {
             if let Command::Flash(pct) = command {
-                flash_pct = pct.min(FLASH_MAX_PCT);
-                breathing = false;
-                let _ = flash.configure(channel::config::Config {
-                    timer: &lstimer,
-                    duty_pct: flash_pct,
-                    drive_mode: DriveMode::PushPull,
-                });
+                flash.set_light(pct);
             }
 
             if let Err(e) = apply(&mut sensor, command) {
@@ -218,9 +200,9 @@ fn main() -> ! {
 
             link.send(
                 Kind::Settings,
-                &read_settings(&mut sensor, flash_pct).encode(),
+                &read_settings(&mut sensor, flash.pct()).encode(),
             );
-            if matches!(command, Command::FrameSize(_) | Command::PixelFormat(_)) {
+            if streaming && matches!(command, Command::FrameSize(_) | Command::PixelFormat(_)) {
                 // The image in progress has the old size or format: drop it.
                 assembler.reset();
                 capture.start();
@@ -388,19 +370,6 @@ fn flash_duty() -> u32 {
         >> 4
 }
 
-/// Lets the flash LED breathe faintly: starts the next hardware fade, up or down, once the
-/// last one ended. The fade runs without the CPU; a late call only holds the LED at the end
-/// of a fade a little longer.
-fn breathe(flash: &impl ChannelHW, rising: &mut bool) {
-    if flash.is_duty_fade_running_hw() {
-        return;
-    }
-
-    let start = if *rising { 0 } else { u32::from(BREATH_PEAK) };
-    flash.start_duty_fade_hw(start, *rising, BREATH_PEAK, BREATH_CYCLES_PER_STEP, 1);
-    *rising = !*rising;
-}
-
 /// Applies a camera command to the sensor. [`Command::Flash`] and [`Command::GetSettings`]
 /// do not touch the sensor.
 fn apply<B: Interface>(sensor: &mut Ov3660<B>, command: Command) -> Result<(), Error<B::Error>> {
@@ -431,7 +400,7 @@ fn apply<B: Interface>(sensor: &mut Ov3660<B>, command: Command) -> Result<(), E
                 .ok_or(Error::InvalidConfig)?;
             sensor.set_pixel_format(*format)
         }
-        Command::Flash(_) | Command::GetSettings => Ok(()),
+        Command::Flash(_) | Command::GetSettings | Command::Heartbeat => Ok(()),
     }
 }
 

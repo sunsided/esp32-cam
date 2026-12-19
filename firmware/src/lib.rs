@@ -5,4 +5,5 @@
 
 pub mod analysis;
 pub mod camera;
+pub mod flash;
 pub mod link;

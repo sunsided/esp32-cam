@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cam_protocol::control::{self, Settings};
 use cam_protocol::motion;
@@ -16,6 +16,9 @@ use serialport::SerialPort;
 
 /// The baud rate of the firmware; see `firmware/src/link.rs`.
 pub const BAUD: u32 = 1_500_000;
+
+/// How often the reader tells the device that someone receives its images.
+const HEARTBEAT: Duration = Duration::from_secs(1);
 
 /// How long one serial read waits for data.
 const READ_TIMEOUT: Duration = Duration::from_millis(50);
@@ -155,9 +158,15 @@ impl Reader {
         let mut stream = Vec::with_capacity(256 * 1024);
         let mut console = Vec::new();
         let mut chunk = vec![0; 64 * 1024];
+        let mut last_heartbeat: Option<Instant> = None;
         let reason = loop {
             if self.stop.load(Ordering::Relaxed) {
                 break None;
+            }
+
+            if last_heartbeat.is_none_or(|at| at.elapsed() >= HEARTBEAT) {
+                self.send_packet(Kind::Command, &control::Command::Heartbeat.encode());
+                last_heartbeat = Some(Instant::now());
             }
 
             self.handle_commands();

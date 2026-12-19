@@ -33,6 +33,13 @@ cargo run --release -p cam-viewer
 The viewer opens the first USB serial port on start. *Reset board* pulses `RTS`, which the
 carrier wires to `EN`.
 
+## Heartbeat
+
+The viewer sends a heartbeat command every second. The firmware streams images, and breathes
+the flash LED, only while the last heartbeat or other command is at most 3 s old. Without a
+host it stops the capture and sends nothing but its status line every 2 s. Scripts that read
+the stream have to send heartbeats too (packet kind 3, payload `0C 00`).
+
 ## Camera controls
 
 The CAMERA card changes the sensor while it streams: pixel format, frame size (QQVGA to
@@ -40,8 +47,8 @@ QXGA), JPEG quantization, auto exposure, auto gain, auto white balance, mirror, 
 the flash LED brightness. The viewer sends a command packet; the firmware applies it and
 answers with the settings it reads back from the sensor, so the card shows what the sensor
 does. The firmware caps the flash LED at 50 % duty, because the LED has no thermal protection.
-At 0 % the LED breathes faintly (up to about 0.1 % duty, a 3 s cycle) to show that the camera
-runs; the LEDC fades it in hardware. The breathing uses a 250 Hz PWM: at the 5 kHz of the
+At 0 % the LED breathes faintly (up to about 0.1 % duty, a 3 s cycle) while a host receives
+the images; the LEDC fades it in hardware. The breathing uses a 250 Hz PWM: at the 5 kHz of the
 flash setting, pulses that short stay dark, because the LED driver does not switch them.
 
 Images above 128 KB are dropped (the firmware's buffer). At large frame sizes, raise the
