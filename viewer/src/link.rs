@@ -308,14 +308,21 @@ fn decode_raw(payload: &[u8]) -> Option<Frame> {
     })
 }
 
-/// Returns `true` for text worth showing: mostly printable, not line noise at a wrong baud
-/// rate.
+/// Returns `true` for text worth showing: mostly printable, and not smooth. That rules out
+/// line noise at a wrong baud rate, and the pixels of a damaged uncompressed frame: printable,
+/// but neighbouring pixels differ by a few levels at most, which text rarely does.
 fn is_readable(text: &str) -> bool {
+    let chars = text.chars().count();
     let printable = text
         .chars()
         .filter(|c| c.is_ascii_graphic() || *c == ' ')
         .count();
-    text.len() >= 3 && printable * 10 >= text.chars().count() * 9
+    let bytes = text.as_bytes();
+    let smooth = bytes
+        .windows(2)
+        .filter(|pair| pair[0].abs_diff(pair[1]) <= 2)
+        .count();
+    chars >= 3 && printable * 10 >= chars * 9 && (chars < 16 || smooth * 2 < bytes.len())
 }
 
 /// Lists the serial ports, USB bridges first.
@@ -338,6 +345,24 @@ mod tests {
         assert!(
             !is_readable("\u{fffd}\u{fffd}x\u{fffd}\u{fffd}"),
             "wrong-baud noise"
+        );
+        assert!(
+            is_readable("clk_drv:0x00,q_drv:0x00,d_drv:0x00,cs0_drv:0x00,hd_drv:0x00,wp_drv:0x00"),
+            "ROM line without spaces"
+        );
+        assert!(
+            is_readable(
+                "frames=22 format=Grayscale size=Qvga overflows=0 wait_us=4 flow_us=246220"
+            ),
+            "status line"
+        );
+        assert!(
+            is_readable("Context { PC: 1074660855, PS: 396336, A0: 2148402654, A1: 1073605072 }"),
+            "panic context"
+        );
+        assert!(
+            !is_readable("GDD@4/?KMLLLLNOOOONNNNNNONMMMLKKJJJKKKKMMLLMMMMLJIGEDDECBB@??>=?CDFF"),
+            "pixels of a damaged grayscale frame"
         );
     }
 }
