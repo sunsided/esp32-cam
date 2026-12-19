@@ -739,6 +739,7 @@ dependencies = [
  "cam-protocol",
  "cam-vision",
  "critical-section",
+ "embedded-hal 1.0.0",
  "esp-backtrace",
  "esp-bootloader-esp-idf",
  "esp-hal",
@@ -998,9 +999,9 @@ dependencies = [
 
 [[package]]
 name = "ov3660"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "35555b530fc8e8492cdd4c6b4615ab1d4c4af63b80f157af63d4e1256ecdd874"
+checksum = "2487af92de1c7042b6d545eaea9f055b51d70a19f912554a07968e0307fbfa34"
 dependencies = [
  "embedded-hal 1.0.0",
  "ov3660-registers",
@@ -1008,9 +1009,9 @@ dependencies = [
 
 [[package]]
 name = "ov3660-registers"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9f9743d48927bc532dfb2015fd46b0feee14d2c26c4f2ff198c9b838fb01a0ba"
+checksum = "7008669e2fb7ae75af7c032b3cd24511b8d4473874666cfeccc07dcba2d3adef"
 dependencies = [
  "bitfield-struct",
  "hardware-registers",

@@ -27,7 +27,7 @@ use firmware::camera::{Capture, Pins};
 use firmware::flash::{self, FlashLed};
 use firmware::link::{BAUD, Link};
 use ov3660::registers::{AecPkManual, IspControl01, PreIspTest};
-use ov3660::{Config, Error, FrameSize, Interface, Ov3660, PixelFormat};
+use ov3660::{Config, Error, FrameSize, Ov3660, PixelFormat};
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
@@ -315,7 +315,7 @@ impl Stream<'_, '_, '_> {
 /// Captures one uncompressed frame of `len` bytes from its start and sends it. Returns
 /// `true` if it sent one; `false` if the frame did not fit, or `VSYNC` or the data did not
 /// come in time.
-fn capture_raw<B: Interface>(
+fn capture_raw<B: embedded_hal::i2c::I2c>(
     capture: &mut Capture<'_>,
     assembler: &mut Assembler<'_>,
     link: &mut Link<'_>,
@@ -405,7 +405,10 @@ fn flash_duty() -> u32 {
 
 /// Applies a camera command to the sensor. [`Command::Flash`] and [`Command::GetSettings`]
 /// do not touch the sensor.
-fn apply<B: Interface>(sensor: &mut Ov3660<B>, command: Command) -> Result<(), Error<B::Error>> {
+fn apply<B: embedded_hal::i2c::I2c>(
+    sensor: &mut Ov3660<B>,
+    command: Command,
+) -> Result<(), Error<B::Error>> {
     let mut orientation = sensor.config().orientation;
     match command {
         Command::FrameSize(index) => {
@@ -439,7 +442,7 @@ fn apply<B: Interface>(sensor: &mut Ov3660<B>, command: Command) -> Result<(), E
 
 /// Returns the settings as the sensor has them: the driver's configuration plus the
 /// switches read back from their registers. A failed read reports the switch as off.
-fn read_settings<B: Interface>(sensor: &mut Ov3660<B>, flash_pct: u8) -> Settings {
+fn read_settings<B: embedded_hal::i2c::I2c>(sensor: &mut Ov3660<B>, flash_pct: u8) -> Settings {
     let config = *sensor.config();
     let frame_size = FrameSize::ALL
         .iter()
