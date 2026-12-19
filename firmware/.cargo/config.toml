@@ -1,0 +1,16 @@
+# Keep compilation settings in this file and user/runtime settings in `esp-config.toml`.
+include = ["esp-config.toml"]
+
+[target.xtensa-esp32-none-elf]
+# No --monitor: the stream runs at 1.5 Mbaud and the monitor would show it as noise.
+runner = "espflash flash --chip esp32"
+
+[build]
+rustflags = [
+  "-C", "link-arg=-nostartfiles",
+]
+
+target = "xtensa-esp32-none-elf"
+
+[unstable]
+build-std = ["core"]

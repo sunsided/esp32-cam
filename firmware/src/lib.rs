@@ -1,0 +1,7 @@
+//! ESP32-CAM firmware: streams JPEG images from the OV3660 to the host over the USB-serial
+//! bridge of the carrier board.
+
+#![no_std]
+
+pub mod camera;
+pub mod link;

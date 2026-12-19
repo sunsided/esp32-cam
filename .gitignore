@@ -1,0 +1,4 @@
+target/
+snapshots/
+# 4 MiB dump of the factory flash, for restoring with `espflash write-bin 0 ...`.
+firmware/factory-flash-backup.bin

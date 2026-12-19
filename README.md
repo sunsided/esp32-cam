@@ -1,0 +1,82 @@
+# ESP32-CAM live viewer
+
+Streams JPEG images from the OV3660 of an AI-Thinker ESP32-CAM over the CH340 USB-serial bridge
+of the ESP32-CAM-MB carrier board, and shows them in an egui viewer.
+
+```mermaid
+flowchart LR
+    sensor[OV3660] -->|SCCB: ov3660-ng| fw[firmware<br/>ESP32, esp-hal]
+    sensor -->|DVP 8-bit, PCLK 10 MHz| i2s[I2S0 camera mode<br/>DMA ring]
+    i2s --> fw
+    fw -->|framed JPEG, 1.5 Mbaud| ch340[CH340 USB serial]
+    ch340 --> viewer[cam-viewer<br/>egui]
+```
+
+| Directory   | What                                                                                   |
+|-------------|----------------------------------------------------------------------------------------|
+| `firmware/` | `no_std` firmware on esp-hal 1.2 (Xtensa, `esp` toolchain). Own workspace.            |
+| `protocol/` | `cam-protocol`: packet framing with CRC-32, and the JPEG assembler. `no_std`, shared. |
+| `viewer/`   | `cam-viewer`: the egui viewer.                                                         |
+
+The sensor driver is [`ov3660-ng`](../drivers/ov3660), a path dependency.
+
+## Run
+
+```sh
+# Firmware (needs `espup install` and `source ~/export-esp.sh`)
+cd firmware && cargo run --release        # flashes and opens the monitor; quit it before the viewer
+
+# Viewer
+cargo run --release -p cam-viewer
+```
+
+The viewer opens the first USB serial port on start. *Reset board* pulses `RTS`, which the
+carrier wires to `EN`.
+
+## Camera controls
+
+The CAMERA card changes the sensor while it streams: frame size (QQVGA to QXGA), JPEG
+quantization, auto exposure, auto gain, auto white balance, mirror, flip, color bars, and
+the flash LED brightness. The viewer sends a command packet; the firmware applies it and
+answers with the settings it reads back from the sensor, so the card shows what the sensor
+does. The firmware caps the flash LED at 50 % duty, because the LED has no thermal protection.
+
+Images above 128 KB are dropped (the firmware's buffer). At large frame sizes, raise the
+quantization value.
+
+## Performance
+
+VGA (640×480) JPEG at quality 12 is about 16 KB per image, which gives about 5.5 images per
+second. The link is the limit; a 60 s capture had 1 damaged packet in 361. The CH340 drops bytes at 2 Mbaud (about 60 % of packets fail
+their CRC), so the firmware runs at 1.5 Mbaud. That is lossless at about 93 KB/s. Smaller frame
+sizes or a higher quality number give more images per second.
+
+## Pins
+
+From the AI-Thinker `camera_pins.h`, and checked on this board: the sensor answers with ID
+`0x3660` at `0x3C`.
+
+| GPIO | Use                                 | GPIO | Use                                  |
+|------|-------------------------------------|------|--------------------------------------|
+| 0    | `XCLK` (20 MHz, LEDC); boot strap   | 22   | `PCLK`                               |
+| 1, 3 | UART0 to the CH340 (the stream)     | 23   | `HREF`                               |
+| 4    | white flash LED; SD `DATA1`         | 25   | `VSYNC`                              |
+| 5, 18, 19, 21, 36, 39, 34, 35 | `D0`..`D7` | 26, 27 | SCCB `SIOD`, `SIOC`                |
+| 16   | PSRAM chip select                   | 32   | sensor `PWDN` (low: on)              |
+| 33   | red LED, active low, on the back    |      |                                      |
+
+### Free pins
+
+The camera, the UART and the LEDs leave only the SD-card pins on the header. Without an SD card,
+they are free:
+
+| GPIO | Caveat                                                                                 |
+|------|----------------------------------------------------------------------------------------|
+| 13   | none: the best choice                                                                  |
+| 14   | none at runtime; it toggles during boot                                                |
+| 15   | strapping pin: low at boot silences the ROM log; free after boot                       |
+| 2    | strapping pin: must be low or floating to enter the bootloader; has the SD pull-up     |
+| 12   | strapping pin: high at boot selects 1.8 V flash and the board does not boot. Pull-down only |
+
+GPIO4 works as an output if you accept the flash LED flashing with it. GPIO16 is free only on
+modules without PSRAM. This firmware does not use PSRAM; whether this module has PSRAM is not checked.

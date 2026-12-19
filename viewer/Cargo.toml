@@ -1,0 +1,17 @@
+[package]
+name = "cam-viewer"
+description = "Live viewer for the JPEG stream of an ESP32-CAM on USB serial"
+version = "0.1.0"
+edition = "2024"
+license = "EUPL-1.2 OR MIT OR Apache-2.0"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+cam-protocol = { path = "../protocol" }
+eframe = "0.38.1"
+image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
+serialport = "4.10.1"
+ov3660-ng = { path = "../../drivers/ov3660/ov3660" }
