@@ -28,7 +28,7 @@ use critical_section::Mutex;
 use esp_hal::peripherals::CPU_CTRL;
 use esp_hal::system::{AppCoreGuard, CpuControl, Stack};
 use esp_hal::time::Instant;
-use mjpeg_vision::Detector;
+use mjpeg_vision::{Detector, Error};
 use ov3660::FrameSize;
 
 /// Frequencies per block that the motion detector remembers. Five cover all structures of
@@ -66,8 +66,8 @@ static STATE: AtomicU8 = AtomicU8::new(IDLE);
 /// The image to analyze: address, length and frame size.
 static JOB: Mutex<Cell<(usize, usize, FrameSize)>> = Mutex::new(Cell::new((0, 0, FrameSize::Vga)));
 
-/// The report of the last image; `None` if it was too large or damaged.
-static RESULT: Mutex<Cell<Option<Report>>> = Mutex::new(Cell::new(None));
+/// The report of the last image, or why the detector rejected it.
+static RESULT: Mutex<Cell<Result<Report, Error>>> = Mutex::new(Cell::new(Err(Error::Truncated)));
 
 /// Starts the motion detector on the APP core. Keep the guard: dropping it parks the core.
 ///
@@ -94,7 +94,11 @@ pub fn post(image: &[u8], size: FrameSize) {
 }
 
 /// Waits until the APP core finished the image of [`post`] and returns its report.
-pub fn wait() -> Option<Report> {
+///
+/// # Errors
+///
+/// Why the detector rejected the image: [`Error::OutOfMemory`] above VGA, or a damaged image.
+pub fn wait() -> Result<Report, Error> {
     while STATE.load(Ordering::Acquire) != DONE {
         core::hint::spin_loop();
     }
@@ -138,23 +142,21 @@ fn memory() -> &'static mut [[i16; FREQUENCIES]; BLOCKS] {
 }
 
 /// Runs the motion detector over one JPEG image and merges the changed blocks into regions.
-/// Returns `None` if the image is too large for the detector or damaged.
+/// Fails if the image is too large for the detector or damaged.
 fn analyze(
     detector: &mut Detector<'_, FREQUENCIES>,
     image: &[u8],
     size: FrameSize,
-) -> Option<Report> {
+) -> Result<Report, Error> {
     let mut regions = Regions::default();
-    let found = detector
-        .update(image, |x, y| {
-            // At most 80 × 60 blocks: both fit a byte.
-            regions.add_block(x as u8, y as u8);
-        })
-        .ok()?;
+    let found = detector.update(image, |x, y| {
+        // At most 80 × 60 blocks: both fit a byte.
+        regions.add_block(x as u8, y as u8);
+    })?;
     regions.consolidate();
 
     let (width, height) = size.dimensions();
-    Some(Report {
+    Ok(Report {
         columns: width.div_ceil(8),
         rows: height.div_ceil(8),
         changed: u16::try_from(found.changed).unwrap_or(u16::MAX),

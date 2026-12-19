@@ -46,6 +46,14 @@ impl Region {
         if dx > dy { dx } else { dy }
     }
 
+    /// Returns the number of blocks the region covers.
+    #[must_use]
+    pub fn area(&self) -> u16 {
+        let width = u16::from(self.right - self.left) + 1;
+        let height = u16::from(self.bottom - self.top) + 1;
+        width * height
+    }
+
     /// Returns the smallest region that covers both.
     #[must_use]
     pub fn union(&self, other: &Self) -> Self {
@@ -120,6 +128,22 @@ impl Regions {
             }
         }
     }
+}
+
+/// Returns the regions of `current` that cover at least `min_area` blocks and, if
+/// `previous` is given, overlap one of its regions: motion seen in two images in a row.
+///
+/// Small regions are mostly sensor noise. Motion that persists for one image only is
+/// mostly noise too, or something that passed quickly.
+pub fn filter<'a>(
+    current: &'a [Region],
+    min_area: u16,
+    previous: Option<&'a [Region]>,
+) -> impl Iterator<Item = &'a Region> {
+    current.iter().filter(move |region| {
+        region.area() >= min_area
+            && previous.is_none_or(|previous| previous.iter().any(|p| p.distance(region) == 0))
+    })
 }
 
 /// What the detector found in one JPEG image. [`Kind::Motion`](crate::Kind::Motion) carries
@@ -276,6 +300,34 @@ mod tests {
             found.as_slice()[MAX_REGIONS - 1].right,
             u8::try_from(MAX_REGIONS * 3).unwrap(),
             "last block joined"
+        );
+    }
+
+    #[test]
+    fn filter_drops_small_and_fleeting_regions() {
+        let current = [
+            Region::block(0, 0),
+            Region {
+                left: 5,
+                top: 5,
+                right: 6,
+                bottom: 6,
+            },
+            Region {
+                left: 20,
+                top: 0,
+                right: 21,
+                bottom: 1,
+            },
+        ];
+        let previous = [Region::block(6, 6)];
+        assert!(
+            filter(&current, 2, None).eq(&current[1..]),
+            "the single block is too small"
+        );
+        assert!(
+            filter(&current, 2, Some(&previous)).eq(&current[1..2]),
+            "only the region over the previous one stays"
         );
     }
 

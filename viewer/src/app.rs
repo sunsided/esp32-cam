@@ -86,8 +86,20 @@ pub struct Viewer {
     /// The motion found in the image on screen; `None` for an uncompressed image, which the
     /// device does not analyze.
     motion: Option<motion::Report>,
+    /// The motion report before [`motion`](Self::motion), for regions seen twice.
+    previous_motion: Option<motion::Report>,
+    /// Which motion regions to draw.
+    motion_view: MotionView,
+}
+
+/// Which motion regions the viewer draws.
+struct MotionView {
     /// Draws the motion regions over the image.
-    show_motion: bool,
+    show: bool,
+    /// Hides regions smaller than this many blocks.
+    min_blocks: u16,
+    /// Shows only regions that overlap a region of the previous report.
+    seen_twice: bool,
 }
 
 impl Viewer {
@@ -108,7 +120,12 @@ impl Viewer {
             mirror: false,
             settings: None,
             motion: None,
-            show_motion: true,
+            previous_motion: None,
+            motion_view: MotionView {
+                show: true,
+                min_blocks: 2,
+                seen_twice: false,
+            },
         };
         if !viewer.port.is_empty() {
             viewer.connect(&cc.egui_ctx);
@@ -168,7 +185,7 @@ impl Viewer {
             Event::DeviceLog(text) => self.log(Source::Device, text),
             Event::Console(text) => self.log(Source::Raw, text),
             Event::Settings(settings) => self.settings = Some(settings),
-            Event::Motion(report) => self.motion = Some(report),
+            Event::Motion(report) => self.previous_motion = self.motion.replace(report),
             Event::Skipped(n) => self.stats.skipped += n as u64,
             Event::Closed(reason) => {
                 self.link = None;
@@ -186,6 +203,7 @@ impl Viewer {
             Snapshot::Jpeg(jpeg)
         } else {
             self.motion = None;
+            self.previous_motion = None;
             Snapshot::Pixels(frame.image.clone())
         };
         match &mut self.texture {
@@ -400,7 +418,26 @@ impl Viewer {
 
         ui.checkbox(&mut self.one_to_one, "Pixel size (1:1)");
         ui.checkbox(&mut self.mirror, "Mirror preview");
-        ui.checkbox(&mut self.show_motion, "Motion regions");
+        self.motion_controls(ui);
+    }
+
+    /// Motion region display and filters. Disabled outside JPEG, where the device does not
+    /// detect motion.
+    fn motion_controls(&mut self, ui: &mut egui::Ui) {
+        let jpeg = self
+            .settings
+            .is_none_or(|settings| pixel_format(&settings) == PixelFormat::Jpeg);
+        ui.add_enabled_ui(jpeg, |ui| {
+            ui.checkbox(&mut self.motion_view.show, "Motion regions");
+            ui.add_enabled_ui(self.motion_view.show, |ui| {
+                ui.add(
+                    egui::Slider::new(&mut self.motion_view.min_blocks, 1..=24).text("min. blocks"),
+                );
+                ui.checkbox(&mut self.motion_view.seen_twice, "Only regions seen twice");
+            });
+        })
+        .response
+        .on_disabled_hover_text("motion detection runs on JPEG images only");
     }
 
     /// Draws the console with color per source, newest at the bottom.
@@ -466,10 +503,21 @@ impl Viewer {
             Stroke::new(1.0, border),
             StrokeKind::Outside,
         );
-        if self.show_motion
+        if self.motion_view.show
             && let Some(report) = &self.motion
+            && is_for_image(report, size)
         {
-            draw_motion(&painter, rect, size, report, self.mirror);
+            let previous = self
+                .motion_view
+                .seen_twice
+                .then(|| self.previous_motion.as_ref().map(|p| p.regions.as_slice()))
+                .map(Option::unwrap_or_default);
+            let regions = motion::filter(
+                report.regions.as_slice(),
+                self.motion_view.min_blocks,
+                previous,
+            );
+            draw_motion(&painter, rect, size, regions, self.mirror);
         }
 
         self.hud(&painter, rect);
@@ -884,8 +932,8 @@ fn pixel_format_name(format: PixelFormat) -> &'static str {
     }
 }
 
-/// Draws the pixel format selector. Formats whose frame at the current size would not fit
-/// the firmware's buffer are disabled.
+/// Draws the pixel format selector. A format whose frame at the current size would not fit
+/// the firmware's buffer also switches to the largest size that fits.
 fn pixel_format_selector(
     ui: &mut egui::Ui,
     settings: &mut Settings,
@@ -901,35 +949,59 @@ fn pixel_format_selector(
         .width(ui.available_width())
         .show_ui(ui, |ui| {
             for (index, format) in (0u8..).zip(PixelFormat::ALL) {
-                let option = ui.add_enabled(
-                    fits(format, size),
-                    egui::Button::selectable(format == current, pixel_format_name(format)),
-                );
-                if option
-                    .on_disabled_hover_text(
-                        "frame larger than the 128 KB buffer: pick a smaller size first",
-                    )
-                    .clicked()
-                    && format != current
-                {
-                    settings.pixel_format = index;
-                    commands.push(control::Command::PixelFormat(index));
+                let option = ui.selectable_label(format == current, pixel_format_name(format));
+                let fitting = largest_fitting(format, size);
+                let option = match fitting {
+                    Some(smaller) if smaller != size => {
+                        option.on_hover_text(format!("switches to {}", frame_size_name(smaller)))
+                    }
+                    _ => option,
+                };
+                if !option.clicked() || format == current {
+                    continue;
                 }
+
+                if let Some(smaller) = fitting.filter(|smaller| *smaller != size) {
+                    let size_index = FrameSize::ALL.iter().position(|s| *s == smaller);
+                    let size_index = u8::try_from(size_index.unwrap_or(0)).unwrap_or(0);
+                    settings.frame_size = size_index;
+                    commands.push(control::Command::FrameSize(size_index));
+                }
+
+                settings.pixel_format = index;
+                commands.push(control::Command::PixelFormat(index));
             }
         });
 }
 
+/// Returns `size` if a frame of it in `format` fits the firmware's buffer, otherwise the
+/// largest size below it that does; `None` if none does.
+fn largest_fitting(format: PixelFormat, size: FrameSize) -> Option<FrameSize> {
+    FrameSize::ALL
+        .into_iter()
+        .filter(|candidate| *candidate <= size && fits(format, *candidate))
+        .max()
+}
+
+/// Returns `true` if the report's block grid matches an image of `size` pixels. Images
+/// larger than the detector holds come without a report, and the last one must not be
+/// drawn over them.
+fn is_for_image(report: &motion::Report, size: Vec2) -> bool {
+    let matches = |blocks: u16, pixels: f32| (f32::from(blocks) * 8.0 - pixels).abs() < 8.0;
+    matches(report.columns, size.x) && matches(report.rows, size.y)
+}
+
 /// Draws the motion regions over the image at `rect`, which shows `size` pixels. A region
 /// counts 8×8 pixel blocks.
-fn draw_motion(
+fn draw_motion<'a>(
     painter: &egui::Painter,
     rect: Rect,
     size: Vec2,
-    report: &motion::Report,
+    regions: impl Iterator<Item = &'a motion::Region>,
     mirror: bool,
 ) {
     let scale = rect.width() / size.x;
-    for region in report.regions.as_slice() {
+    for region in regions {
         let left = f32::from(region.left) * 8.0 * scale;
         let right = (f32::from(region.right) + 1.0) * 8.0 * scale;
         let (left, right) = if mirror {

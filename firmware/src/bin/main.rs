@@ -16,7 +16,7 @@ use esp_hal::clock::CpuClock;
 use esp_hal::delay::Delay;
 use esp_hal::gpio::{DriveMode, Input, InputConfig, Level, Output, OutputConfig};
 use esp_hal::i2c::master::{Config as I2cConfig, I2c};
-use esp_hal::ledc::channel::{self, ChannelIFace};
+use esp_hal::ledc::channel::{self, ChannelHW, ChannelIFace};
 use esp_hal::ledc::timer::{self, TimerIFace};
 use esp_hal::ledc::{HighSpeed, LSGlobalClkSource, Ledc, LowSpeed};
 use esp_hal::main;
@@ -36,6 +36,14 @@ const XCLK_HZ: u32 = 20_000_000;
 /// The highest flash LED duty in percent. The LED has no thermal protection and gets hot
 /// at full power.
 const FLASH_MAX_PCT: u8 = 50;
+
+/// The brightest point of the flash LED's breathing, in 1/8192 of full duty: faint, just
+/// visible.
+const BREATH_PEAK: u16 = 16;
+
+/// PWM cycles per duty step of the breathing: 16 steps of 469 cycles at 5 kHz make 1.5 s up
+/// and 1.5 s down.
+const BREATH_CYCLES_PER_STEP: u16 = 469;
 
 /// Holds the JPEG image that is being collected.
 static mut IMAGE: [u8; MAX_IMAGE] = [0; MAX_IMAGE];
@@ -74,11 +82,11 @@ fn main() -> ! {
     .unwrap();
     delay.delay_millis(20);
 
-    // Flash LED: 5 kHz PWM, off.
+    // Flash LED: 5 kHz PWM with 13 bits, fine enough for a faint glow.
     let mut lstimer = ledc.timer::<LowSpeed>(timer::Number::Timer0);
     lstimer
         .configure(timer::config::Config {
-            duty: timer::config::Duty::Duty8Bit,
+            duty: timer::config::Duty::Duty13Bit,
             clock_source: timer::LSClockSource::APBClk,
             frequency: Rate::from_khz(5),
         })
@@ -92,6 +100,7 @@ fn main() -> ! {
         })
         .unwrap();
     let mut flash_pct = 0u8;
+    let mut breath_rising = true;
 
     let i2c = I2c::new(
         p.I2C0,
@@ -163,6 +172,10 @@ fn main() -> ! {
             red.toggle();
         }
 
+        if flash_pct == 0 {
+            breathe(&flash, &mut breath_rising);
+        }
+
         if let Some(command) = link.poll_command() {
             if let Command::Flash(pct) = command {
                 flash_pct = pct.min(FLASH_MAX_PCT);
@@ -186,12 +199,13 @@ fn main() -> ! {
 
         if last_report.elapsed() > Duration::from_secs(2) {
             link.log(format_args!(
-                "frames={frames} format={:?} size={:?} overflows={} analysis_us={} wait_us={}{}",
+                "frames={frames} format={:?} size={:?} overflows={} analysis_us={} wait_us={} motion_error={:?}{}",
                 sensor.config().format,
                 sensor.config().frame_size,
                 assembler.overflows(),
                 timing.analysis_us,
                 timing.wait_us,
+                timing.error,
                 if frame_len(sensor.config()).is_some_and(|len| len > MAX_IMAGE) {
                     " (frame larger than the 128 KB buffer: not captured)"
                 } else {
@@ -217,6 +231,8 @@ struct Timing {
     analysis_us: u32,
     /// Time the PRO core waited for the analysis after sending the image, in microseconds.
     wait_us: u64,
+    /// Why the detector rejected the last image; `None` if it analyzed it.
+    error: Option<mjpeg_vision::Error>,
 }
 
 /// What streaming JPEG images needs, borrowed from `main` for one call.
@@ -245,7 +261,8 @@ impl Stream<'_, '_, '_> {
                     let started = Instant::now();
                     let report = analysis::wait();
                     self.timing.wait_us = started.elapsed().as_micros();
-                    if let Some(report) = report {
+                    self.timing.error = report.err();
+                    if let Ok(report) = report {
                         self.timing.analysis_us = report.analysis_us;
                         let mut wire = [0; motion::Report::MAX_LEN];
                         let len = report.encode(&mut wire);
@@ -327,6 +344,19 @@ fn wait_for_frame_start(capture: &Capture<'_>) -> bool {
     }
 
     true
+}
+
+/// Lets the flash LED breathe faintly: starts the next hardware fade, up or down, once the
+/// last one ended. The fade runs without the CPU; a late call only holds the LED at the end
+/// of a fade a little longer.
+fn breathe(flash: &impl ChannelHW, rising: &mut bool) {
+    if flash.is_duty_fade_running_hw() {
+        return;
+    }
+
+    let start = if *rising { 0 } else { u32::from(BREATH_PEAK) };
+    flash.start_duty_fade_hw(start, *rising, BREATH_PEAK, BREATH_CYCLES_PER_STEP, 1);
+    *rising = !*rising;
 }
 
 /// Applies a camera command to the sensor. [`Command::Flash`] and [`Command::GetSettings`]

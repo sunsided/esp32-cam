@@ -40,6 +40,8 @@ QXGA), JPEG quantization, auto exposure, auto gain, auto white balance, mirror, 
 the flash LED brightness. The viewer sends a command packet; the firmware applies it and
 answers with the settings it reads back from the sensor, so the card shows what the sensor
 does. The firmware caps the flash LED at 50 % duty, because the LED has no thermal protection.
+At 0 % the LED breathes faintly (up to 16/8192 duty, a 3 s cycle) to show that the camera
+runs; the LEDC fades it in hardware.
 
 Images above 128 KB are dropped (the firmware's buffer). At large frame sizes, raise the
 quantization value.
@@ -65,7 +67,12 @@ time in the overlay.
 - The analysis of a VGA image takes about 95 ms; sending it takes longer, so the frame rate
   stays at about 5.5 fps. The console shows `wait_us`, the time the first core still waited.
 - The detector holds 80 × 60 blocks (48 KB in the RAM the bootloader frees). Images above VGA
-  and uncompressed formats are not analyzed.
+  and uncompressed formats are not analyzed; the console shows `motion_error=OutOfMemory`.
+  At QXGA with quantization 12 the images exceed 128 KB and are dropped altogether.
+- The viewer hides regions below *min. blocks* (2 by default) and, with *Only regions seen
+  twice*, regions that overlap no region of the previous report. "Previous" means the previous
+  sent image, about 180 ms earlier: the frames in between are never captured, because there is
+  one image buffer and the first core is busy sending.
 - Single blocks of sensor noise show up as small regions. A moving camera is untested; it
   should change most blocks, which would merge into one region over most of the image.
 
