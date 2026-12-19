@@ -8,13 +8,21 @@ version      = "0.1.0"
 name = "firmware"
 path = "./src/bin/main.rs"
 
+[[bin]]
+name = "bench"
+path = "./src/bin/bench.rs"
+
+[[bin]]
+name = "sensor"
+path = "./src/bin/sensor.rs"
+
 [dependencies]
 esp-hal = { version = "~1.2.2", features = ["esp32", "unstable"] }
 cam-protocol = { path = "../protocol" }
 cam-vision = { path = "../vision" }
 embedded-hal = "1"
-ov3660 = "0.2"
-mjpeg-vision = { version = "0.1", default-features = false }
+ov3660 = "0.2.2"
+mjpeg-vision = { version = "0.1.2", default-features = false }
 
 
 esp-bootloader-esp-idf = { version = "0.6.0", features = ["esp32"] }
@@ -39,3 +47,13 @@ codegen-units = 1     # LLVM can perform better optimizations using a single thr
 debug         = 2     # prefer slower builds but better debugging experience
 lto           = 'fat'
 opt-level     = 's'
+
+# M1 benchmark profile: `cargo build --profile o3 --bin bench`. The shipped profile stays
+# `release` (opt-level "s"); the plan reports both.
+[profile.o3]
+inherits  = "release"
+opt-level = 3
+
+[[bin]]
+name = "rawprobe"
+path = "./src/bin/rawprobe.rs"

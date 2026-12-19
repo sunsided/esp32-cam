@@ -969,9 +969,9 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "mjpeg-vision"
-version = "0.1.1"
+version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9862c81b920d2426b6e8ed9d2b16664df908a747dc318b7c26551b651503393d"
+checksum = "7b68f85d95c05e0bbb68c1e5ee7a5f15953548b178bc993db8a823d6870813c4"
 
 [[package]]
 name = "nb"
@@ -999,9 +999,9 @@ dependencies = [
 
 [[package]]
 name = "ov3660"
-version = "0.2.1"
+version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b525866e3e95d028dcac59d3945c1ba795594bb7068fda2413c84e6377b8d454"
+checksum = "144d413f93f3d773241c9f0449564e78563ca011dcf5829c495230ece2bcf65d"
 dependencies = [
  "embedded-hal 1.0.0",
  "ov3660-registers",
@@ -1009,9 +1009,9 @@ dependencies = [
 
 [[package]]
 name = "ov3660-registers"
-version = "0.2.0"
+version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7008669e2fb7ae75af7c032b3cd24511b8d4473874666cfeccc07dcba2d3adef"
+checksum = "4c33cc8cbc09006906fcb9040cf9a06d3b45688ba5b0e5428a26248082344f99"
 dependencies = [
  "bitfield-struct",
  "hardware-registers",
