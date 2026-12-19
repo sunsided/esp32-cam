@@ -3,6 +3,12 @@
 Streams JPEG images from the OV3660 of an AI-Thinker ESP32-CAM over the CH340 USB-serial bridge
 of the ESP32-CAM-MB carrier board, and shows them in an egui viewer.
 
+![The viewer streaming VGA JPEG at 6 fps, with motion regions the firmware found in the JPEG's DCT coefficients](docs/viewer.png)
+
+*Motion regions found straight from the MJPEG stream's DCT coefficients, on the ESP32's second
+core, without decoding pixels: the waving hand, the moving head, and a few smaller changes. See
+[Motion regions](#motion-regions).*
+
 ```mermaid
 flowchart LR
     sensor[OV3660] -->|SCCB: ov3660| fw[firmware<br/>ESP32, esp-hal]
