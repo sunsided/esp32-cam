@@ -16,6 +16,7 @@ flowchart LR
 |-------------|----------------------------------------------------------------------------------------|
 | `firmware/` | `no_std` firmware on esp-hal 1.2 (Xtensa, `esp` toolchain). Own workspace.            |
 | `protocol/` | `cam-protocol`: packet framing with CRC-32, and the JPEG assembler. `no_std`, shared. |
+| `vision/`   | `cam-vision`: FAST-9 corners, BRIEF-256 descriptors and a keypoint tracker. `no_std`. |
 | `viewer/`   | `cam-viewer`: the egui viewer.                                                         |
 
 The sensor driver is [`ov3660`](https://crates.io/crates/ov3660) from crates.io.
@@ -83,6 +84,38 @@ time in the overlay.
   one image buffer and the first core is busy sending.
 - Single blocks of sensor noise show up as small regions. A moving camera is untested; it
   should change most blocks, which would merge into one region over most of the image.
+
+## Optical flow
+
+For the uncompressed formats (grayscale, raw Bayer, YUV 4:2:2, RGB565) the second core tracks
+keypoints instead, over the whole frame, with `cam-vision`:
+
+- FAST-9 finds the strongest corner in each 16×16 cell (threshold 20).
+- BRIEF-256 describes it: 256 brightness comparisons in a 25×25 patch, after 3×3 smoothing.
+- Each keypoint is matched to the keypoints of the previous frame within 32 px, by Hamming
+  distance (at most 50, and at most 0.8 × the second best). A predecessor matches only once.
+- A matched keypoint keeps the track ID of its predecessor; a new one gets a new ID. A flow
+  packet after the frame lists up to 128 matches as ID, position and motion, so the host can
+  chain them into tracks, for example for visual odometry.
+
+The viewer draws the last 12 positions of each track (CAPTURE card: *Optical flow (tracks)*) and
+shows matched/detected keypoints, the median motion and the time in the overlay. Changing the
+size or format starts over with new IDs.
+
+| Format, size       | Keypoints | Flow time | Frame rate (link-bound) |
+|--------------------|-----------|-----------|-------------------------|
+| Grayscale CIF      | ~136      | ~306 ms   | 1.0 fps                 |
+| Grayscale QVGA     | ~100      | ~240 ms   | 1.6 fps                 |
+| RGB565, YUV QQVGA  | ~28       | 90–125 ms | 3.0 fps                 |
+| Raw Bayer QVGA     | ~68       | ~870 ms   | about 1 fps             |
+
+Grayscale and raw frames are read in place; RGB565 and YUV go through a slower per-pixel path.
+The flow time overlaps sending the frame, which takes longer, so it costs no frame rate
+(`wait_us` stays at a few µs), except for raw Bayer: its colour checkerboard passes the quick
+corner test almost everywhere, and the first core waits about 350 ms per frame. The flow packet
+holds the first 128 matches in row order, so busy CIF frames lose matches at the bottom. The
+tracker's 640 keypoints (25 KB) and the APP core's 16 KB stack share the bootloader's RAM with
+the motion detector. JPEG images get no flow: their pixels would need a full decode.
 
 ## Performance
 

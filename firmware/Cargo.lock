@@ -101,6 +101,10 @@ name = "cam-protocol"
 version = "0.1.0"
 
 [[package]]
+name = "cam-vision"
+version = "0.1.0"
+
+[[package]]
 name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -733,6 +737,7 @@ name = "firmware"
 version = "0.1.0"
 dependencies = [
  "cam-protocol",
+ "cam-vision",
  "critical-section",
  "esp-backtrace",
  "esp-bootloader-esp-idf",

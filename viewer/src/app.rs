@@ -15,6 +15,7 @@ use ov3660::{FrameSize, PixelFormat};
 use crate::link::{self, Command, Event, Link};
 use crate::stats::Stats;
 use crate::theme;
+use crate::tracks::Tracks;
 
 /// Console lines kept.
 const CONSOLE_LINES: usize = 400;
@@ -90,6 +91,10 @@ pub struct Viewer {
     previous_motion: Option<motion::Report>,
     /// Which motion regions to draw.
     motion_view: MotionView,
+    /// Keypoint tracks of the uncompressed frames.
+    tracks: Tracks,
+    /// Draws the keypoint tracks over the image.
+    show_flow: bool,
 }
 
 /// Which motion regions the viewer draws.
@@ -121,6 +126,8 @@ impl Viewer {
             settings: None,
             motion: None,
             previous_motion: None,
+            tracks: Tracks::default(),
+            show_flow: true,
             motion_view: MotionView {
                 show: true,
                 min_blocks: 2,
@@ -186,6 +193,7 @@ impl Viewer {
             Event::Console(text) => self.log(Source::Raw, text),
             Event::Settings(settings) => self.settings = Some(settings),
             Event::Motion(report) => self.previous_motion = self.motion.replace(report),
+            Event::Flow(report) => self.tracks.update(&report),
             Event::Skipped(n) => self.stats.skipped += n as u64,
             Event::Closed(reason) => {
                 self.link = None;
@@ -200,6 +208,7 @@ impl Viewer {
         self.stats
             .record_frame(frame.wire_size, frame.image.resolution());
         let snapshot = if let Some(jpeg) = frame.jpeg {
+            self.tracks.clear();
             Snapshot::Jpeg(jpeg)
         } else {
             self.motion = None;
@@ -438,6 +447,12 @@ impl Viewer {
         })
         .response
         .on_disabled_hover_text("motion detection runs on JPEG images only");
+
+        ui.add_enabled_ui(!jpeg, |ui| {
+            ui.checkbox(&mut self.show_flow, "Optical flow (tracks)");
+        })
+        .response
+        .on_disabled_hover_text("optical flow runs on uncompressed formats only");
     }
 
     /// Draws the console with color per source, newest at the bottom.
@@ -520,6 +535,10 @@ impl Viewer {
             draw_motion(&painter, rect, size, regions, self.mirror);
         }
 
+        if self.show_flow {
+            self.tracks.draw(&painter, rect, size, self.mirror);
+        }
+
         self.hud(&painter, rect);
     }
 
@@ -537,8 +556,12 @@ impl Viewer {
                 f64::from(report.analysis_us) / 1000.0
             )
         });
+        let flow = self
+            .tracks
+            .summary()
+            .map_or(String::new(), |summary| format!("  ·  {summary}"));
         let text = format!(
-            "{resolution}  ·  {:.1} fps  ·  {:.1} KB{motion}",
+            "{resolution}  ·  {:.1} fps  ·  {:.1} KB{motion}{flow}",
             self.stats.fps(),
             kib(self.stats.last_size)
         );

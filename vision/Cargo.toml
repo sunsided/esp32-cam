@@ -1,0 +1,10 @@
+[package]
+name = "cam-vision"
+description = "FAST-9 corners, BRIEF-256 descriptors and a keypoint tracker for optical flow, no_std and without heap"
+version = "0.1.0"
+edition = "2024"
+license = "EUPL-1.2 OR MIT OR Apache-2.0"
+publish = false
+
+[lints]
+workspace = true

@@ -42,6 +42,7 @@
 #![forbid(unsafe_code)]
 
 pub mod control;
+pub mod flow;
 pub mod jpeg;
 pub mod motion;
 
@@ -77,6 +78,8 @@ pub enum Kind {
     Raw = 5,
     /// The [`motion::Report`] for the JPEG image sent just before.
     Motion = 6,
+    /// The [`flow::Report`] for the uncompressed frame sent just before.
+    Flow = 7,
 }
 
 impl Kind {
@@ -90,6 +93,7 @@ impl Kind {
             4 => Some(Self::Settings),
             5 => Some(Self::Raw),
             6 => Some(Self::Motion),
+            7 => Some(Self::Flow),
             _ => None,
         }
     }

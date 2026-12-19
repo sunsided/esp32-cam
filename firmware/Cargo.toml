@@ -11,6 +11,7 @@ path = "./src/bin/main.rs"
 [dependencies]
 esp-hal = { version = "~1.2.2", features = ["esp32", "unstable"] }
 cam-protocol = { path = "../protocol" }
+cam-vision = { path = "../vision" }
 ov3660 = "0.1"
 mjpeg-vision = { version = "0.1", default-features = false }
 

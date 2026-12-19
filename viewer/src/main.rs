@@ -15,6 +15,7 @@ mod link;
 mod pixels;
 mod stats;
 mod theme;
+mod tracks;
 
 /// Opens the viewer window.
 fn main() -> eframe::Result {

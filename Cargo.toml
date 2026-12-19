@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["protocol", "viewer"]
+members = ["protocol", "viewer", "vision"]
 # The firmware builds for Xtensa with the esp toolchain, in its own workspace.
 exclude = ["firmware"]
 

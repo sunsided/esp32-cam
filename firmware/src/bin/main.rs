@@ -9,8 +9,8 @@
 
 use cam_protocol::control::{Command, Settings};
 use cam_protocol::jpeg::Assembler;
-use cam_protocol::motion;
 use cam_protocol::{Kind, MAX_IMAGE, RawHeader};
+use cam_protocol::{flow, motion};
 use esp_backtrace as _;
 use esp_hal::clock::CpuClock;
 use esp_hal::delay::Delay;
@@ -22,7 +22,7 @@ use esp_hal::ledc::{HighSpeed, LSGlobalClkSource, Ledc, LowSpeed};
 use esp_hal::main;
 use esp_hal::time::{Duration, Instant, Rate};
 use esp_hal::uart::{Config as UartConfig, Uart};
-use firmware::analysis;
+use firmware::analysis::{self, Outcome};
 use firmware::camera::{Capture, Pins};
 use firmware::flash::{self, FlashLed};
 use firmware::link::{BAUD, Link};
@@ -176,7 +176,14 @@ fn main() -> ! {
                     };
                     stream.jpeg(sensor.config().frame_size)
                 }
-                Some(len) => capture_raw(&mut capture, &mut assembler, &mut link, &sensor, len),
+                Some(len) => capture_raw(
+                    &mut capture,
+                    &mut assembler,
+                    &mut link,
+                    &sensor,
+                    len,
+                    &mut timing,
+                ),
             };
 
         if sent {
@@ -211,13 +218,16 @@ fn main() -> ! {
 
         if last_report.elapsed() > Duration::from_secs(2) {
             link.log(format_args!(
-                "frames={frames} format={:?} size={:?} overflows={} analysis_us={} wait_us={} motion_error={:?} flash_duty={}{}",
+                "frames={frames} format={:?} size={:?} overflows={} analysis_us={} wait_us={} motion_error={:?} flow_us={} keypoints={} matched={} flash_duty={}{}",
                 sensor.config().format,
                 sensor.config().frame_size,
                 assembler.overflows(),
                 timing.analysis_us,
                 timing.wait_us,
                 timing.error,
+                timing.flow_us,
+                timing.detected,
+                timing.matched,
                 flash_duty(),
                 if frame_len(sensor.config()).is_some_and(|len| len > MAX_IMAGE) {
                     " (frame larger than the 128 KB buffer: not captured)"
@@ -246,6 +256,12 @@ struct Timing {
     wait_us: u64,
     /// Why the detector rejected the last image; `None` if it analyzed it.
     error: Option<mjpeg_vision::Error>,
+    /// Time the APP core spent on the optical flow of the last frame, in microseconds.
+    flow_us: u32,
+    /// Keypoints found in the last frame.
+    detected: u16,
+    /// Of those, the ones matched with the frame before.
+    matched: u16,
 }
 
 /// What streaming JPEG images needs, borrowed from `main` for one call.
@@ -269,10 +285,12 @@ impl Stream<'_, '_, '_> {
             let (_, image) = self.assembler.push(bytes);
             image
                 .map(|image| {
-                    analysis::post(image, size);
+                    analysis::post(image, size, PixelFormat::Jpeg);
                     self.link.send(Kind::Jpeg, image);
                     let started = Instant::now();
-                    let report = analysis::wait();
+                    let Outcome::Motion(report) = analysis::wait() else {
+                        return;
+                    };
                     self.timing.wait_us = started.elapsed().as_micros();
                     self.timing.error = report.err();
                     if let Ok(report) = report {
@@ -303,6 +321,7 @@ fn capture_raw<B: Interface>(
     link: &mut Link<'_>,
     sensor: &Ov3660<B>,
     len: usize,
+    timing: &mut Timing,
 ) -> bool {
     if len > MAX_IMAGE || !wait_for_frame_start(capture) {
         // Too large: let commands through without busy-looping on VSYNC.
@@ -330,7 +349,21 @@ fn capture_raw<B: Interface>(
         sent = capture.poll(|bytes| {
             let (_, image) = assembler.push(bytes);
             image
-                .map(|image| link.send_parts(Kind::Raw, &[&header, image]))
+                .map(|image| {
+                    analysis::post(image, config.frame_size, config.format);
+                    link.send_parts(Kind::Raw, &[&header, image]);
+                    let started = Instant::now();
+                    let outcome = analysis::wait();
+                    timing.wait_us = started.elapsed().as_micros();
+                    if let Outcome::Flow(report) = outcome {
+                        timing.flow_us = report.flow_us;
+                        timing.detected = report.detected;
+                        timing.matched = report.matched;
+                        let mut wire = [0; flow::Report::MAX_LEN];
+                        let len = report.encode(&mut wire);
+                        link.send(Kind::Flow, &wire[..len]);
+                    }
+                })
                 .is_some()
         });
     }
