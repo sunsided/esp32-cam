@@ -3,6 +3,21 @@ fn main() {
     check_xtensa_linker_available();
     // make sure linkall.x is the last linker script (otherwise might cause problems with flip-link)
     println!("cargo:rustc-link-arg=-Tlinkall.x");
+    bench_build_info();
+}
+
+/// Passes opt-level and profile name to the `bench` binary, which prints them with its results.
+fn bench_build_info() {
+    let opt_level = std::env::var("OPT_LEVEL").unwrap_or_default();
+    println!("cargo:rustc-env=BENCH_OPT_LEVEL={opt_level}");
+    // OUT_DIR is <target>/<triple>/<profile>/build/<pkg>-<hash>/out.
+    let out_dir = std::env::var("OUT_DIR").unwrap_or_default();
+    let profile = std::path::Path::new(&out_dir)
+        .ancestors()
+        .nth(3)
+        .and_then(|dir| dir.file_name())
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    println!("cargo:rustc-env=BENCH_PROFILE={profile}");
 }
 
 #[cfg(unix)]

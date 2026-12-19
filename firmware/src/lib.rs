@@ -4,6 +4,7 @@
 #![no_std]
 
 pub mod analysis;
+pub mod bench;
 pub mod camera;
 pub mod flash;
 pub mod link;
