@@ -86,9 +86,15 @@ impl<'a> FlashLed<'a> {
         }
     }
 
-    /// Call often: breathes while `host_listens` and the light is off, otherwise stays dark.
+    /// Call often: lights or breathes while `host_listens`, otherwise goes dark. Losing the
+    /// host also sets the light back to 0 %, so that it does not stay on unattended, and a
+    /// host that returns finds it off in the settings.
     /// A late call only holds the breathing at the end of a fade a little longer.
     pub fn update(&mut self, host_listens: bool) {
+        if !host_listens {
+            self.pct = 0;
+        }
+
         let wanted = match (self.pct, host_listens) {
             (1.., _) => Mode::Light,
             (0, true) => Mode::Breathing,

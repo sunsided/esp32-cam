@@ -38,7 +38,8 @@ carrier wires to `EN`.
 
 The viewer sends a heartbeat command every second. The firmware streams images, and breathes
 the flash LED, only while the last heartbeat or other command is at most 3 s old. Without a
-host it stops the capture and sends nothing but its status line every 2 s. Scripts that read
+host it stops the capture, turns the flash LED off and sets its brightness back to 0 %, and
+sends nothing but its status line every 2 s. Scripts that read
 the stream have to send heartbeats too (packet kind 3, payload `0C 00`).
 
 ## Camera controls
