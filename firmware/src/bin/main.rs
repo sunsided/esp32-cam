@@ -23,8 +23,8 @@ use esp_hal::time::{Duration, Instant, Rate};
 use esp_hal::uart::{Config as UartConfig, Uart};
 use firmware::camera::{Capture, Pins};
 use firmware::link::{BAUD, Link};
-use ov3660_ng::registers::{AecPkManual, IspControl01, PreIspTest};
-use ov3660_ng::{Config, Error, FrameSize, Interface, Ov3660, PixelFormat};
+use ov3660::registers::{AecPkManual, IspControl01, PreIspTest};
+use ov3660::{Config, Error, FrameSize, Interface, Ov3660, PixelFormat};
 
 esp_bootloader_esp_idf::esp_app_desc!();
 

@@ -9,7 +9,7 @@ use eframe::egui::{
 };
 
 use cam_protocol::control::{self, Settings};
-use ov3660_ng::FrameSize;
+use ov3660::FrameSize;
 
 use crate::link::{self, Command, Event, Link};
 use crate::stats::Stats;
@@ -147,7 +147,8 @@ impl Viewer {
         match &mut self.texture {
             Some(texture) => texture.set(frame.image, TextureOptions::LINEAR),
             None => {
-                self.texture = Some(ctx.load_texture("camera", frame.image, TextureOptions::LINEAR));
+                self.texture =
+                    Some(ctx.load_texture("camera", frame.image, TextureOptions::LINEAR));
             }
         }
 

@@ -8,7 +8,7 @@
 /// A change the host asks for. Two bytes on the wire: opcode, argument.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum Command {
-    /// Selects an image size: an index into `ov3660_ng::FrameSize::ALL`, smallest first.
+    /// Selects an image size: an index into `ov3660::FrameSize::ALL`, smallest first.
     FrameSize(u8),
     /// Sets the JPEG quantization scale, 0 to 63; lower is finer and larger.
     Quality(u8),
@@ -76,7 +76,7 @@ impl Command {
     reason = "independent switches of the sensor"
 )]
 pub struct Settings {
-    /// Index into `ov3660_ng::FrameSize::ALL`.
+    /// Index into `ov3660::FrameSize::ALL`.
     pub frame_size: u8,
     /// JPEG quantization scale, 0 to 63.
     pub quality: u8,

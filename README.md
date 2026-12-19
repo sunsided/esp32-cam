@@ -5,7 +5,7 @@ of the ESP32-CAM-MB carrier board, and shows them in an egui viewer.
 
 ```mermaid
 flowchart LR
-    sensor[OV3660] -->|SCCB: ov3660-ng| fw[firmware<br/>ESP32, esp-hal]
+    sensor[OV3660] -->|SCCB: ov3660| fw[firmware<br/>ESP32, esp-hal]
     sensor -->|DVP 8-bit, PCLK 10 MHz| i2s[I2S0 camera mode<br/>DMA ring]
     i2s --> fw
     fw -->|framed JPEG, 1.5 Mbaud| ch340[CH340 USB serial]
@@ -18,7 +18,7 @@ flowchart LR
 | `protocol/` | `cam-protocol`: packet framing with CRC-32, and the JPEG assembler. `no_std`, shared. |
 | `viewer/`   | `cam-viewer`: the egui viewer.                                                         |
 
-The sensor driver is [`ov3660-ng`](../drivers/ov3660), a path dependency.
+The sensor driver is [`ov3660`](../drivers/ov3660), a path dependency.
 
 ## Run
 

@@ -570,7 +570,7 @@ dependencies = [
  "cam-protocol",
  "eframe",
  "image",
- "ov3660-ng",
+ "ov3660",
  "serialport",
 ]
 
@@ -2381,7 +2381,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "ov3660-ng"
+name = "ov3660"
 version = "0.1.0"
 dependencies = [
  "embedded-hal",

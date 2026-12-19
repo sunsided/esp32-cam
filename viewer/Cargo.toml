@@ -14,4 +14,4 @@ cam-protocol = { path = "../protocol" }
 eframe = "0.38.1"
 image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
 serialport = "4.10.1"
-ov3660-ng = { path = "../../drivers/ov3660/ov3660" }
+ov3660 = { path = "../../drivers/ov3660/ov3660" }
